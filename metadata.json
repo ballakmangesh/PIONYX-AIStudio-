@@ -1,0 +1,6 @@
+{
+  "name": "PIONYX — Smart Pioneer Exchange",
+  "description": "Mobile-first peer-to-peer Smart Pioneer Exchange for the Pi Network ecosystem with NEED/OFFER listings, instant two-way smart matching, Pi-only pricing, and Pi Testnet SDK payment readiness.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

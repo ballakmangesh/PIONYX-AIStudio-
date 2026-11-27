@@ -1,0 +1,938 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII, linked Pi username, and language preference.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 200
+        },
+        "piUsername": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "piUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "hi"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "language", "createdAt", "updatedAt"]
+    },
+    "Listing": {
+      "title": "Listing",
+      "description": "Public A-to-Z NEED or OFFER marketplace listing priced strictly in Pi.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "type": {
+          "type": "string",
+          "enum": ["NEED", "OFFER"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "subcategory": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["PI"]
+        },
+        "pricePi": {
+          "type": "number"
+        },
+        "labourCost": {
+          "type": "number"
+        },
+        "materialCost": {
+          "type": "number"
+        },
+        "taxRate": {
+          "type": "number"
+        },
+        "quotationMode": {
+          "type": "string",
+          "enum": ["fixed", "quotation"]
+        },
+        "specifications": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "location": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "availability": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "marketType": {
+          "type": "string",
+          "enum": ["Individual", "Small Business", "Wholesale", "B2B", "B2C", "Industrial"]
+        },
+        "tradeScope": {
+          "type": "string",
+          "enum": ["Local", "National", "International"]
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "matched", "fulfilled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "visibility",
+        "type",
+        "title",
+        "description",
+        "category",
+        "subcategory",
+        "quantity",
+        "unit",
+        "currency",
+        "pricePi",
+        "taxRate",
+        "quotationMode",
+        "specifications",
+        "location",
+        "availability",
+        "marketType",
+        "tradeScope",
+        "authorUsername",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Match": {
+      "title": "Match",
+      "description": "Two-way smart match and agreement record between buyer and seller.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "sellerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "needListingId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "offerListingId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "agreedCurrency": {
+          "type": "string",
+          "enum": ["PI"]
+        },
+        "agreedQuantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "grossPi": {
+          "type": "number"
+        },
+        "buyerAgreed": {
+          "type": "boolean"
+        },
+        "sellerAgreed": {
+          "type": "boolean"
+        },
+        "termsAcceptedByParties": {
+          "type": "boolean"
+        },
+        "buyerDeliveryConfirmed": {
+          "type": "boolean"
+        },
+        "sellerDeliveryConfirmed": {
+          "type": "boolean"
+        },
+        "completionStatus": {
+          "type": "string",
+          "enum": [
+            "not_started",
+            "awaiting_confirmations",
+            "buyer_confirmed",
+            "seller_confirmed",
+            "both_confirmed",
+            "under_review"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "matched",
+            "buyer_agreed",
+            "seller_agreed",
+            "both_agreed",
+            "payment_pending",
+            "payment_verified",
+            "under_review",
+            "completed",
+            "cancelled"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "buyerUid",
+        "sellerUid",
+        "buyerUsername",
+        "sellerUsername",
+        "needListingId",
+        "offerListingId",
+        "agreedCurrency",
+        "agreedQuantity",
+        "unit",
+        "grossPi",
+        "buyerAgreed",
+        "sellerAgreed",
+        "termsAcceptedByParties",
+        "buyerDeliveryConfirmed",
+        "sellerDeliveryConfirmed",
+        "completionStatus",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time direct chat message scoped strictly to a match's buyer and seller.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["text", "tracking_update", "quote_note"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "matchId",
+        "senderUid",
+        "senderUsername",
+        "buyerUid",
+        "sellerUid",
+        "body",
+        "messageType",
+        "createdAt"
+      ]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Permanent Pi order, transaction history, dual confirmation, and live tracking record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "subcategory": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "sellerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["PI"]
+        },
+        "providerName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "unitPi": {
+          "type": "number"
+        },
+        "labourTotal": {
+          "type": "number"
+        },
+        "materialTotal": {
+          "type": "number"
+        },
+        "taxRate": {
+          "type": "number"
+        },
+        "taxAmount": {
+          "type": "number"
+        },
+        "grossPi": {
+          "type": "number"
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "sellerFeeRate": {
+          "type": "number"
+        },
+        "sellerFeePi": {
+          "type": "number"
+        },
+        "sellerNetPi": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "provider_verified",
+            "partial_paid",
+            "pending_approval",
+            "pending_completion",
+            "under_review",
+            "refunded",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "completionStatus": {
+          "type": "string",
+          "enum": [
+            "not_started",
+            "awaiting_confirmations",
+            "buyer_confirmed",
+            "seller_confirmed",
+            "both_confirmed",
+            "under_review"
+          ]
+        },
+        "trackingStage": {
+          "type": "string",
+          "enum": [
+            "matched_agreed",
+            "payment_verified",
+            "in_progress",
+            "dispatched_ready",
+            "completed",
+            "under_review"
+          ]
+        },
+        "trackingNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "buyerDeliveryConfirmed": {
+          "type": "boolean"
+        },
+        "sellerDeliveryConfirmed": {
+          "type": "boolean"
+        },
+        "paymentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "txid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "network": {
+          "type": "string",
+          "enum": ["Pi Testnet", "Pi Mainnet"]
+        },
+        "statusNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "orderId",
+        "matchId",
+        "title",
+        "category",
+        "buyerUid",
+        "sellerUid",
+        "buyerUsername",
+        "sellerUsername",
+        "quantity",
+        "unit",
+        "currency",
+        "providerName",
+        "unitPi",
+        "taxRate",
+        "taxAmount",
+        "grossPi",
+        "paidAmount",
+        "sellerFeeRate",
+        "sellerFeePi",
+        "sellerNetPi",
+        "status",
+        "completionStatus",
+        "trackingStage",
+        "buyerDeliveryConfirmed",
+        "sellerDeliveryConfirmed",
+        "network",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BillingDocument": {
+      "title": "BillingDocument",
+      "description": "Immutable invoice, receipt, quotation, proforma, or credit/debit note record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "QUOTATION",
+            "PROFORMA_INVOICE",
+            "TAX_INVOICE_RECEIPT",
+            "PARTIAL_PAYMENT_RECEIPT",
+            "CREDIT_NOTE",
+            "DEBIT_NOTE"
+          ]
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sellerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "sellerUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["PI"]
+        },
+        "labourTotal": {
+          "type": "number"
+        },
+        "materialTotal": {
+          "type": "number"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "taxRate": {
+          "type": "number"
+        },
+        "taxAmount": {
+          "type": "number"
+        },
+        "grossTotal": {
+          "type": "number"
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "balanceDue": {
+          "type": "number"
+        },
+        "sellerFeeRate": {
+          "type": "number"
+        },
+        "sellerFeeAmount": {
+          "type": "number"
+        },
+        "sellerNetAmount": {
+          "type": "number"
+        },
+        "paymentStatus": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "completionStatus": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "paymentReference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reasonNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "issuedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "documentNumber",
+        "type",
+        "orderId",
+        "buyerUid",
+        "sellerUid",
+        "buyerUsername",
+        "sellerUsername",
+        "title",
+        "category",
+        "quantity",
+        "unit",
+        "currency",
+        "labourTotal",
+        "materialTotal",
+        "subtotal",
+        "taxRate",
+        "taxAmount",
+        "grossTotal",
+        "paidAmount",
+        "balanceDue",
+        "sellerFeeRate",
+        "sellerFeeAmount",
+        "sellerNetAmount",
+        "paymentStatus",
+        "completionStatus",
+        "issuedAt"
+      ]
+    },
+    "DisputeCase": {
+      "title": "DisputeCase",
+      "description": "Evidence-based dispute and formal appeal case.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "counterpartyUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportedBy": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "counterparty": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "category": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000
+        },
+        "evidenceNotes": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1200
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "under_review",
+            "evidence_requested",
+            "warning_issued",
+            "temporary_restriction",
+            "resolved_refund",
+            "resolved_release",
+            "appeal_submitted"
+          ]
+        },
+        "appealStatement": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "orderId",
+        "reportedByUid",
+        "counterpartyUid",
+        "reportedBy",
+        "counterparty",
+        "category",
+        "summary",
+        "evidenceNotes",
+        "stage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LegalConsent": {
+      "title": "LegalConsent",
+      "description": "Immutable legal policy acceptance record tied to a verified user account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "policyId": {
+          "type": "string",
+          "enum": ["terms", "privacy", "refund", "payment", "dispute", "all_core_policies"]
+        },
+        "policyVersion": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "acceptedBy": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "jurisdictionNote": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userUid",
+        "policyId",
+        "policyVersion",
+        "acceptedBy",
+        "jurisdictionNote",
+        "acceptedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles with PII strictly isolated to the account owner."
+    },
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/Listing" },
+      "description": "Public Pi-only NEED and OFFER marketplace listings."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/Match" },
+      "description": "Two-way smart matches accessible only to matched buyer and seller."
+    },
+    "/matches/{matchId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Immutable real-time direct chat messages between matched buyer and seller."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Permanent Pi order tracking, dual confirmation, and transaction history ledger."
+    },
+    "/billingDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/BillingDocument" },
+      "description": "Immutable invoices, receipts, quotations, proforma invoices, and credit/debit notes."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/DisputeCase" },
+      "description": "Evidence-based dispute cases and formal user appeals."
+    },
+    "/legalConsents/{consentId}": {
+      "schema": { "$ref": "#/entities/LegalConsent" },
+      "description": "Immutable legal policy acceptance audit trail."
+    }
+  }
+}

@@ -1,0 +1,631 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connectivity check document (read-only single doc get)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Admin registry (read self only, no client writes)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVE HELPERS ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Zero-lookup admin check safe for allow list (Pillar 8 Cost-Optimization Clause)
+    function isListAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'aballak2790@gmail.com';
+    }
+
+    // Full admin check for single-document operations
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'aballak2790@gmail.com'
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNonNegNumber(data, field) {
+      return !(field in data) || (data[field] is number && data[field] >= 0);
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'language', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'piUsername', 'piUid', 'language', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isBoundedString(data.displayName, 1, 100)
+        && isBoundedString(data.email, 5, 200)
+        && isOptionalString(data, 'piUsername', 64)
+        && isOptionalString(data, 'piUid', 128)
+        && data.language in ['en', 'hi']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidListing(data, listingId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'visibility', 'type', 'title', 'description',
+          'category', 'subcategory', 'quantity', 'unit', 'currency', 'pricePi',
+          'taxRate', 'quotationMode', 'specifications', 'location', 'availability',
+          'marketType', 'tradeScope', 'authorUsername', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'visibility', 'type', 'title', 'description',
+          'category', 'subcategory', 'quantity', 'unit', 'currency', 'pricePi',
+          'labourCost', 'materialCost', 'taxRate', 'quotationMode', 'specifications',
+          'location', 'availability', 'marketType', 'tradeScope', 'authorUsername',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == listingId
+        && isValidId(data.ownerUid)
+        && data.visibility == 'public'
+        && data.type in ['NEED', 'OFFER']
+        && isBoundedString(data.title, 3, 140)
+        && isBoundedString(data.description, 5, 1200)
+        && isBoundedString(data.category, 2, 100)
+        && isBoundedString(data.subcategory, 2, 100)
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 100000000
+        && isBoundedString(data.unit, 1, 40)
+        && data.currency == 'PI'
+        && data.pricePi is number && data.pricePi > 0 && data.pricePi <= 100000000
+        && isOptionalNonNegNumber(data, 'labourCost')
+        && isOptionalNonNegNumber(data, 'materialCost')
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && data.quotationMode in ['fixed', 'quotation']
+        && data.specifications is string && data.specifications.size() <= 500
+        && isBoundedString(data.location, 2, 140)
+        && isBoundedString(data.availability, 2, 100)
+        && data.marketType in ['Individual', 'Small Business', 'Wholesale', 'B2B', 'B2C', 'Industrial']
+        && data.tradeScope in ['Local', 'National', 'International']
+        && isBoundedString(data.authorUsername, 2, 64)
+        && data.status in ['open', 'matched', 'fulfilled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMatch(data, matchId) {
+      return data.keys().hasAll([
+          'id', 'buyerUid', 'sellerUid', 'buyerUsername', 'sellerUsername',
+          'needListingId', 'offerListingId', 'agreedCurrency', 'agreedQuantity',
+          'unit', 'grossPi', 'buyerAgreed', 'sellerAgreed', 'termsAcceptedByParties',
+          'buyerDeliveryConfirmed', 'sellerDeliveryConfirmed', 'completionStatus',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'buyerUid', 'sellerUid', 'buyerUsername', 'sellerUsername',
+          'needListingId', 'offerListingId', 'agreedCurrency', 'agreedQuantity',
+          'unit', 'grossPi', 'buyerAgreed', 'sellerAgreed', 'termsAcceptedByParties',
+          'buyerDeliveryConfirmed', 'sellerDeliveryConfirmed', 'completionStatus',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == matchId
+        && isValidId(data.buyerUid)
+        && isValidId(data.sellerUid)
+        && isBoundedString(data.buyerUsername, 2, 64)
+        && isBoundedString(data.sellerUsername, 2, 64)
+        && isValidId(data.needListingId)
+        && isValidId(data.offerListingId)
+        && data.agreedCurrency == 'PI'
+        && data.agreedQuantity is number && data.agreedQuantity > 0
+        && isBoundedString(data.unit, 1, 40)
+        && data.grossPi is number && data.grossPi > 0
+        && data.buyerAgreed is bool
+        && data.sellerAgreed is bool
+        && data.termsAcceptedByParties is bool
+        && data.buyerDeliveryConfirmed is bool
+        && data.sellerDeliveryConfirmed is bool
+        && data.completionStatus in [
+          'not_started', 'awaiting_confirmations', 'buyer_confirmed',
+          'seller_confirmed', 'both_confirmed', 'under_review'
+        ]
+        && data.status in [
+          'matched', 'buyer_agreed', 'seller_agreed', 'both_agreed',
+          'payment_pending', 'payment_verified', 'under_review', 'completed', 'cancelled'
+        ]
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, matchId, messageId) {
+      return data.keys().hasAll([
+          'id', 'matchId', 'senderUid', 'senderUsername', 'buyerUid',
+          'sellerUid', 'body', 'messageType', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'matchId', 'senderUid', 'senderUsername', 'buyerUid',
+          'sellerUid', 'body', 'messageType', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == messageId
+        && isValidId(data.matchId)
+        && data.matchId == matchId
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && isBoundedString(data.senderUsername, 2, 64)
+        && isValidId(data.buyerUid)
+        && isValidId(data.sellerUid)
+        && isBoundedString(data.body, 1, 1000)
+        && data.messageType in ['text', 'tracking_update', 'quote_note']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrder(data, orderDocId) {
+      return data.keys().hasAll([
+          'id', 'orderId', 'matchId', 'title', 'category', 'buyerUid', 'sellerUid',
+          'buyerUsername', 'sellerUsername', 'quantity', 'unit', 'currency',
+          'providerName', 'unitPi', 'taxRate', 'taxAmount', 'grossPi', 'paidAmount',
+          'sellerFeeRate', 'sellerFeePi', 'sellerNetPi', 'status', 'completionStatus',
+          'trackingStage', 'buyerDeliveryConfirmed', 'sellerDeliveryConfirmed',
+          'network', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderId', 'matchId', 'title', 'category', 'subcategory',
+          'buyerUid', 'sellerUid', 'buyerUsername', 'sellerUsername', 'quantity',
+          'unit', 'currency', 'providerName', 'unitPi', 'labourTotal', 'materialTotal',
+          'taxRate', 'taxAmount', 'grossPi', 'paidAmount', 'sellerFeeRate',
+          'sellerFeePi', 'sellerNetPi', 'status', 'completionStatus', 'trackingStage',
+          'trackingNote', 'buyerDeliveryConfirmed', 'sellerDeliveryConfirmed',
+          'paymentId', 'txid', 'network', 'statusNote', 'completedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == orderDocId
+        && isValidId(data.orderId)
+        && isValidId(data.matchId)
+        && isBoundedString(data.title, 2, 160)
+        && isBoundedString(data.category, 2, 100)
+        && isOptionalString(data, 'subcategory', 100)
+        && isValidId(data.buyerUid)
+        && isValidId(data.sellerUid)
+        && isBoundedString(data.buyerUsername, 2, 64)
+        && isBoundedString(data.sellerUsername, 2, 64)
+        && data.quantity is number && data.quantity > 0
+        && isBoundedString(data.unit, 1, 40)
+        && data.currency == 'PI'
+        && isBoundedString(data.providerName, 3, 80)
+        && data.unitPi is number && data.unitPi > 0
+        && isOptionalNonNegNumber(data, 'labourTotal')
+        && isOptionalNonNegNumber(data, 'materialTotal')
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && data.taxAmount is number && data.taxAmount >= 0
+        && data.grossPi is number && data.grossPi > 0
+        && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.grossPi
+        && data.sellerFeeRate == 0.02
+        && data.sellerFeePi is number && data.sellerFeePi >= 0
+        && data.sellerNetPi is number && data.sellerNetPi >= 0
+        && (
+          data.sellerFeePi == 0 ||
+          (data.status == 'completed' && data.buyerDeliveryConfirmed == true && data.sellerDeliveryConfirmed == true)
+        )
+        && data.status in [
+          'completed', 'provider_verified', 'partial_paid', 'pending_approval',
+          'pending_completion', 'under_review', 'refunded', 'cancelled', 'failed'
+        ]
+        && data.completionStatus in [
+          'not_started', 'awaiting_confirmations', 'buyer_confirmed',
+          'seller_confirmed', 'both_confirmed', 'under_review'
+        ]
+        && data.trackingStage in [
+          'matched_agreed', 'payment_verified', 'in_progress',
+          'dispatched_ready', 'completed', 'under_review'
+        ]
+        && isOptionalString(data, 'trackingNote', 300)
+        && data.buyerDeliveryConfirmed is bool
+        && data.sellerDeliveryConfirmed is bool
+        && isOptionalString(data, 'paymentId', 128)
+        && isOptionalString(data, 'txid', 128)
+        && data.network in ['Pi Testnet', 'Pi Mainnet']
+        && isOptionalString(data, 'statusNote', 400)
+        && isOptionalString(data, 'completedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBillingDocument(data, docId) {
+      return data.keys().hasAll([
+          'id', 'documentNumber', 'type', 'orderId', 'buyerUid', 'sellerUid',
+          'buyerUsername', 'sellerUsername', 'title', 'category', 'quantity', 'unit',
+          'currency', 'labourTotal', 'materialTotal', 'subtotal', 'taxRate', 'taxAmount',
+          'grossTotal', 'paidAmount', 'balanceDue', 'sellerFeeRate', 'sellerFeeAmount',
+          'sellerNetAmount', 'paymentStatus', 'completionStatus', 'issuedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'documentNumber', 'type', 'orderId', 'transactionId', 'matchId',
+          'buyerUid', 'sellerUid', 'buyerUsername', 'sellerUsername', 'title', 'category',
+          'quantity', 'unit', 'currency', 'labourTotal', 'materialTotal', 'subtotal',
+          'taxRate', 'taxAmount', 'grossTotal', 'paidAmount', 'balanceDue',
+          'sellerFeeRate', 'sellerFeeAmount', 'sellerNetAmount', 'paymentStatus',
+          'completionStatus', 'paymentReference', 'reasonNote', 'issuedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docId
+        && isValidId(data.documentNumber)
+        && data.type in [
+          'QUOTATION', 'PROFORMA_INVOICE', 'TAX_INVOICE_RECEIPT',
+          'PARTIAL_PAYMENT_RECEIPT', 'CREDIT_NOTE', 'DEBIT_NOTE'
+        ]
+        && isValidId(data.orderId)
+        && isOptionalString(data, 'transactionId', 128)
+        && isOptionalString(data, 'matchId', 128)
+        && isValidId(data.buyerUid)
+        && isValidId(data.sellerUid)
+        && isBoundedString(data.buyerUsername, 2, 64)
+        && isBoundedString(data.sellerUsername, 2, 64)
+        && isBoundedString(data.title, 2, 160)
+        && isBoundedString(data.category, 2, 160)
+        && data.quantity is number && data.quantity > 0
+        && isBoundedString(data.unit, 1, 40)
+        && data.currency == 'PI'
+        && data.labourTotal is number && data.labourTotal >= 0
+        && data.materialTotal is number && data.materialTotal >= 0
+        && data.subtotal is number && data.subtotal >= 0
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && data.taxAmount is number && data.taxAmount >= 0
+        && data.grossTotal is number && data.grossTotal > 0
+        && data.paidAmount is number && data.paidAmount >= 0
+        && data.balanceDue is number && data.balanceDue >= 0
+        && data.sellerFeeRate == 0.02
+        && data.sellerFeeAmount is number && data.sellerFeeAmount >= 0
+        && data.sellerNetAmount is number && data.sellerNetAmount >= 0
+        && isBoundedString(data.paymentStatus, 2, 100)
+        && isBoundedString(data.completionStatus, 2, 100)
+        && isOptionalString(data, 'paymentReference', 128)
+        && isOptionalString(data, 'reasonNote', 400)
+        && data.issuedAt is timestamp;
+    }
+
+    function isValidDispute(data, disputeId) {
+      return data.keys().hasAll([
+          'id', 'orderId', 'reportedByUid', 'counterpartyUid', 'reportedBy',
+          'counterparty', 'category', 'summary', 'evidenceNotes', 'stage',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderId', 'reportedByUid', 'counterpartyUid', 'reportedBy',
+          'counterparty', 'category', 'summary', 'evidenceNotes', 'stage',
+          'appealStatement', 'appealSubmittedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == disputeId
+        && isValidId(data.orderId)
+        && isValidId(data.reportedByUid)
+        && isValidId(data.counterpartyUid)
+        && isBoundedString(data.reportedBy, 2, 64)
+        && isBoundedString(data.counterparty, 2, 64)
+        && isBoundedString(data.category, 3, 120)
+        && isBoundedString(data.summary, 10, 1000)
+        && isBoundedString(data.evidenceNotes, 5, 1200)
+        && data.stage in [
+          'under_review', 'evidence_requested', 'warning_issued',
+          'temporary_restriction', 'resolved_refund', 'resolved_release', 'appeal_submitted'
+        ]
+        && isOptionalString(data, 'appealStatement', 1000)
+        && isOptionalString(data, 'appealSubmittedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalConsent(data, consentId) {
+      return data.keys().hasAll([
+          'id', 'userUid', 'policyId', 'policyVersion', 'acceptedBy',
+          'jurisdictionNote', 'acceptedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userUid', 'policyId', 'policyVersion', 'acceptedBy',
+          'jurisdictionNote', 'acceptedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == consentId
+        && isValidId(data.userUid)
+        && data.userUid == request.auth.uid
+        && data.policyId in ['terms', 'privacy', 'refund', 'payment', 'dispute', 'all_core_policies']
+        && isBoundedString(data.policyVersion, 2, 40)
+        && isBoundedString(data.acceptedBy, 2, 64)
+        && isBoundedString(data.jurisdictionNote, 5, 300)
+        && data.acceptedAt is timestamp;
+    }
+
+    // ==================== 1. PRIVATE USER PROFILES (PII ISOLATED) ====================
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && (request.auth.uid == userId || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'piUsername', 'piUid', 'language', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ==================== 2. PUBLIC PI MARKETPLACE LISTINGS ====================
+    match /listings/{listingId} {
+      allow get: if isSignedIn() && isValidId(listingId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && existing().visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(listingId)
+        && isValidListing(incoming(), listingId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(listingId)
+        && isValidListing(incoming(), listingId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && existing().status != 'fulfilled'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'quantity', 'pricePi', 'labourCost',
+              'materialCost', 'specifications', 'availability', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(listingId)
+        && (isAdmin() || (existing().ownerUid == request.auth.uid && existing().status == 'open'));
+    }
+
+    // ==================== 3. SMART MATCHES & DIRECT CHAT SUBCOLLECTION ====================
+    match /matches/{matchId} {
+      allow get: if isVerifiedUser()
+        && isValidId(matchId)
+        && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidMatch(incoming(), matchId)
+        && (incoming().buyerUid == request.auth.uid || incoming().sellerUid == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidMatch(incoming(), matchId)
+        && incoming().buyerUid == existing().buyerUid
+        && incoming().sellerUid == existing().sellerUid
+        && incoming().needListingId == existing().needListingId
+        && incoming().offerListingId == existing().offerListingId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'completed' && existing().status != 'cancelled' && (
+              // Action: Mutual agreement & terms acceptance
+              (
+                (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid)
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'buyerAgreed', 'sellerAgreed', 'termsAcceptedByParties', 'status', 'updatedAt'
+                ])
+              ) ||
+              // Action: Delivery confirmation or dispute hold
+              (
+                (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid)
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'buyerDeliveryConfirmed', 'sellerDeliveryConfirmed', 'completionStatus', 'status', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if false;
+
+      // Master Gate Direct Chat Messages (immutable audit trail)
+      match /messages/{messageId} {
+        allow get: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(messageId)
+          && (
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/matches/$(matchId))
+              && (
+                get(/databases/$(database)/documents/matches/$(matchId)).data.buyerUid == request.auth.uid ||
+                get(/databases/$(database)/documents/matches/$(matchId)).data.sellerUid == request.auth.uid
+              )
+            )
+          );
+        allow list: if isVerifiedUser()
+          && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isListAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), matchId, messageId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/matches/$(matchId))
+          && get(/databases/$(database)/documents/matches/$(matchId)).data.buyerUid == incoming().buyerUid
+          && get(/databases/$(database)/documents/matches/$(matchId)).data.sellerUid == incoming().sellerUid
+          && (
+            incoming().buyerUid == request.auth.uid ||
+            incoming().sellerUid == request.auth.uid
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // ==================== 4. PERMANENT ORDERS & LIVE ORDER TRACKING ====================
+    match /orders/{orderDocId} {
+      allow get: if isVerifiedUser()
+        && isValidId(orderDocId)
+        && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(orderDocId)
+        && isValidOrder(incoming(), orderDocId)
+        && (incoming().buyerUid == request.auth.uid || incoming().sellerUid == request.auth.uid)
+        && incoming().network == 'Pi Testnet'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(orderDocId)
+        && isValidOrder(incoming(), orderDocId)
+        && incoming().orderId == existing().orderId
+        && incoming().matchId == existing().matchId
+        && incoming().buyerUid == existing().buyerUid
+        && incoming().sellerUid == existing().sellerUid
+        && incoming().grossPi == existing().grossPi
+        && incoming().network == existing().network
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'completed' && existing().status != 'refunded' && (
+              // Action 1: Update live order tracking stage & note
+              (
+                (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['trackingStage', 'trackingNote', 'updatedAt'])
+              ) ||
+              // Action 2: Payment status update from Pi SDK server verification
+              (
+                existing().buyerUid == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'paymentId', 'txid', 'paidAmount', 'completionStatus',
+                  'trackingStage', 'statusNote', 'updatedAt'
+                ])
+              ) ||
+              // Action 3: Mutual delivery confirmation & 2% fee settlement on completion
+              (
+                (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid)
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'buyerDeliveryConfirmed', 'sellerDeliveryConfirmed', 'completionStatus',
+                  'status', 'sellerFeePi', 'sellerNetPi', 'trackingStage', 'statusNote', 'completedAt', 'updatedAt'
+                ])
+              ) ||
+              // Action 4: Hold order under dispute review (0% fee)
+              (
+                (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid)
+                && incoming().status == 'under_review'
+                && incoming().completionStatus == 'under_review'
+                && incoming().sellerFeePi == 0
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'completionStatus', 'trackingStage', 'sellerFeePi',
+                  'sellerNetPi', 'statusNote', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ==================== 5. IMMUTABLE BILLING & PDF INVOICE LEDGER ====================
+    match /billingDocuments/{docId} {
+      allow get: if isVerifiedUser()
+        && isValidId(docId)
+        && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && isValidBillingDocument(incoming(), docId)
+        && (incoming().buyerUid == request.auth.uid || incoming().sellerUid == request.auth.uid)
+        && incoming().issuedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // ==================== 6. EVIDENCE-BASED DISPUTES & APPEALS ====================
+    match /disputes/{disputeId} {
+      allow get: if isVerifiedUser()
+        && isValidId(disputeId)
+        && (existing().reportedByUid == request.auth.uid || existing().counterpartyUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().reportedByUid == request.auth.uid || existing().counterpartyUid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(disputeId)
+        && isValidDispute(incoming(), disputeId)
+        && incoming().reportedByUid == request.auth.uid
+        && incoming().stage == 'under_review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(disputeId)
+        && isValidDispute(incoming(), disputeId)
+        && incoming().orderId == existing().orderId
+        && incoming().reportedByUid == existing().reportedByUid
+        && incoming().counterpartyUid == existing().counterpartyUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().stage != 'resolved_refund'
+            && existing().stage != 'resolved_release'
+            && (existing().reportedByUid == request.auth.uid || existing().counterpartyUid == request.auth.uid)
+            && incoming().stage == 'appeal_submitted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'appealStatement', 'appealSubmittedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ==================== 7. IMMUTABLE LEGAL CONSENT AUDIT LOG ====================
+    match /legalConsents/{consentId} {
+      allow get: if isVerifiedUser()
+        && isValidId(consentId)
+        && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().userUid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(consentId)
+        && isValidLegalConsent(incoming(), consentId)
+        && incoming().acceptedAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
