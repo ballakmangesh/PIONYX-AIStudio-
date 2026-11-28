@@ -13,16 +13,13 @@ import type {
   IntroLanguage,
   LegalConsentRecord,
   Listing,
+  ListingMediaItem,
   ListingType,
-  MarketType,
   MatchRecord,
   OrderTrackingStage,
   PaymentProvidersStatus,
   PiAuthenticatedUser,
   PiEnvironmentStatus,
-  QuotationMode,
-  SupportedCurrency,
-  TradeScope,
   TransactionRecord,
 } from './types/pionyx';
 import { mergeCategories } from './data/categories';
@@ -75,10 +72,11 @@ import {
   updateOrderTrackingInFirestore,
 } from './lib/firestoreStore';
 import { t } from './lib/i18n';
+import { loadAllListingMedia, saveListingMedia } from './lib/mediaStorage';
 import { CinematicIntro } from './components/CinematicIntro';
 import { Navigation } from './components/Navigation';
 import { ListingFeed } from './components/ListingFeed';
-import { CreateListingSheet } from './components/CreateListingSheet';
+import { CreateListingSheet, type CreateListingPayload } from './components/CreateListingSheet';
 import { MatchesView } from './components/MatchesView';
 import { MatchDetailSheet } from './components/MatchDetailSheet';
 import { HistoryView } from './components/HistoryView';
@@ -164,8 +162,9 @@ export default function App() {
   );
   const categories = useMemo(() => mergeCategories(customCategories), [customCategories]);
 
-  // Marketplace, Chat, Order Tracking, Billing, Disputes & Legal Consent state
+  // Marketplace, Media, Chat, Order Tracking, Billing, Disputes & Legal Consent state
   const [listings, setListings] = useState<Listing[]>(INITIAL_DEMO_LISTINGS);
+  const [mediaByListingId, setMediaByListingId] = useState<Record<string, ListingMediaItem[]>>({});
   const [matches, setMatches] = useState<MatchRecord[]>(() =>
     buildInitialMatches(INITIAL_DEMO_LISTINGS)
   );
@@ -243,6 +242,30 @@ export default function App() {
   useEffect(() => {
     refreshEnvironment();
   }, [refreshEnvironment]);
+
+  // Hydrate locally persisted photos & videos from IndexedDB on startup
+  useEffect(() => {
+    let active = true;
+    void loadAllListingMedia()
+      .then((stored) => {
+        if (!active || Object.keys(stored).length === 0) return;
+        setMediaByListingId(stored);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const listingsWithMedia = useMemo(() => {
+    if (Object.keys(mediaByListingId).length === 0) return listings;
+    return listings.map((item) => {
+      const localMedia = mediaByListingId[item.id];
+      if (!localMedia || localMedia.length === 0) return item;
+      if (item.media && item.media.length > 0) return item;
+      return { ...item, media: localMedia };
+    });
+  }, [listings, mediaByListingId]);
 
   // Monitor Firestore connectivity & Firebase Authentication state
   useEffect(() => {
@@ -483,26 +506,7 @@ export default function App() {
   );
 
   const handlePublishListing = useCallback(
-    (payload: {
-      type: ListingType;
-      title: string;
-      description: string;
-      category: string;
-      subcategory: string;
-      quantity: number;
-      unit: string;
-      currency: SupportedCurrency;
-      pricePi: number;
-      labourCost?: number;
-      materialCost?: number;
-      taxRate: number;
-      quotationMode: QuotationMode;
-      specifications: string;
-      location: string;
-      availability: string;
-      marketType: MarketType;
-      tradeScope: TradeScope;
-    }) => {
+    (payload: CreateListingPayload) => {
       const newListing: Listing = {
         id: `${payload.type.toLowerCase()}_${Date.now()}`,
         type: payload.type,
@@ -523,6 +527,7 @@ export default function App() {
         availability: payload.availability,
         marketType: payload.marketType,
         tradeScope: payload.tradeScope,
+        media: payload.media,
         authorUsername: activeUsername,
         authorUid: piUser?.uid,
         ownerUid: cloudUser?.uid,
@@ -536,6 +541,16 @@ export default function App() {
       const newlyCreatedForPost = nextMatches.filter(
         (m) => m.needListingId === newListing.id || m.offerListingId === newListing.id
       );
+
+      if (payload.media && payload.media.length > 0) {
+        setMediaByListingId((prev) => ({
+          ...prev,
+          [newListing.id]: payload.media!,
+        }));
+      }
+      if (payload.mediaUploads && payload.mediaUploads.length > 0) {
+        void saveListingMedia(newListing.id, payload.mediaUploads).catch(() => undefined);
+      }
 
       setListings(nextListings);
       setMatches(nextMatches);
@@ -1219,7 +1234,7 @@ export default function App() {
           <ListingFeed
             mode="NEED"
             language={language}
-            listings={listings}
+            listings={listingsWithMedia}
             matches={matches}
             categories={categories}
             trustProfiles={trustProfiles}
@@ -1235,7 +1250,7 @@ export default function App() {
           <ListingFeed
             mode="OFFER"
             language={language}
-            listings={listings}
+            listings={listingsWithMedia}
             matches={matches}
             categories={categories}
             trustProfiles={trustProfiles}
@@ -1251,7 +1266,7 @@ export default function App() {
           <MatchesView
             language={language}
             matches={matches}
-            listings={listings}
+            listings={listingsWithMedia}
             chatMessageCounts={chatMessageCounts}
             focusedListingId={focusedListingId}
             onClearFocusedListing={() => setFocusedListingId(null)}

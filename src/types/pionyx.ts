@@ -39,6 +39,18 @@ export interface CategoryDefinition {
   isCustom?: boolean;
 }
 
+export interface ListingMediaItem {
+  id: string;
+  kind: 'image' | 'video';
+  /** Renderable data URL (for compressed images) or object URL (for videos) */
+  url: string;
+  /** Optional first-frame thumbnail poster for video items */
+  posterUrl?: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
 export interface Listing {
   id: string;
   type: ListingType;
@@ -66,6 +78,8 @@ export interface Listing {
   availability: string;
   marketType: MarketType;
   tradeScope: TradeScope;
+  /** Optional photos and videos attached to this listing */
+  media?: ListingMediaItem[];
   authorUsername: string;
   authorUid?: string;
   ownerUid?: string;
