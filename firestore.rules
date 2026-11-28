@@ -366,6 +366,45 @@ service cloud.firestore {
         && data.acceptedAt is timestamp;
     }
 
+    function isValidNotificationPreferences(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'emailAddress', 'emailConsent', 'emailSignup', 'emailOrders',
+          'emailListingUpdates', 'emailInvoices', 'telegramConsent', 'telegramChatId',
+          'telegramUsername', 'telegramOrders', 'telegramSmartMatches', 'telegramImportant',
+          'pushConsent', 'fcmToken', 'pushMessages', 'pushOrders', 'pushSmartMatches',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'emailAddress', 'emailConsent', 'emailSignup', 'emailOrders',
+          'emailListingUpdates', 'emailInvoices', 'telegramConsent', 'telegramChatId',
+          'telegramUsername', 'telegramOrders', 'telegramSmartMatches', 'telegramImportant',
+          'pushConsent', 'fcmToken', 'pushMessages', 'pushOrders', 'pushSmartMatches',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.emailAddress is string && data.emailAddress.size() <= 200
+        && data.emailConsent is bool
+        && data.emailSignup is bool
+        && data.emailOrders is bool
+        && data.emailListingUpdates is bool
+        && data.emailInvoices is bool
+        && data.telegramConsent is bool
+        && data.telegramChatId is string && data.telegramChatId.size() <= 32
+        && data.telegramUsername is string && data.telegramUsername.size() <= 64
+        && data.telegramOrders is bool
+        && data.telegramSmartMatches is bool
+        && data.telegramImportant is bool
+        && data.pushConsent is bool
+        && data.fcmToken is string && data.fcmToken.size() <= 512
+        && data.pushMessages is bool
+        && data.pushOrders is bool
+        && data.pushSmartMatches is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ==================== 1. PRIVATE USER PROFILES (PII ISOLATED) ====================
     match /users/{userId} {
       allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
@@ -626,6 +665,32 @@ service cloud.firestore {
         && isValidLegalConsent(incoming(), consentId)
         && incoming().acceptedAt == request.time;
       allow update, delete: if false;
+    }
+
+    // ==================== 8. PRIVATE NOTIFICATION PREFERENCES & CONSENT (PII ISOLATED) ====================
+    match /notificationPreferences/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isListAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidNotificationPreferences(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidNotificationPreferences(incoming(), userId)
+        && request.auth.uid == userId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'emailAddress', 'emailConsent', 'emailSignup', 'emailOrders',
+          'emailListingUpdates', 'emailInvoices', 'telegramConsent', 'telegramChatId',
+          'telegramUsername', 'telegramOrders', 'telegramSmartMatches', 'telegramImportant',
+          'pushConsent', 'fcmToken', 'pushMessages', 'pushOrders', 'pushSmartMatches',
+          'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

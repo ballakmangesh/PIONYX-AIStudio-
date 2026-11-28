@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Database, GitCompareArrows, Languages, RotateCcw, Scale, X } from 'lucide-react';
+import { Bell, Database, GitCompareArrows, Languages, RotateCcw, Scale, X } from 'lucide-react';
 import type {
   ActiveTab,
   BillingDocument,
@@ -16,6 +16,9 @@ import type {
   ListingMediaItem,
   ListingType,
   MatchRecord,
+  NotificationDeliveryLog,
+  NotificationPreferences,
+  NotificationProvidersStatus,
   OrderTrackingStage,
   PaymentProvidersStatus,
   PiAuthenticatedUser,
@@ -60,17 +63,31 @@ import {
   saveDisputeToFirestore,
   saveLegalConsentToFirestore,
   saveListingToFirestore,
+  saveNotificationPreferencesToFirestore,
   saveOrderToFirestore,
   sendChatMessageToFirestore,
   subscribeMatchChatMessages,
   subscribePublicListings,
   subscribeUserBillingDocs,
   subscribeUserLegalConsents,
+  subscribeUserNotificationPreferences,
   subscribeUserOrders,
   syncUserProfileToFirestore,
   updateOrderCompletionInFirestore,
   updateOrderTrackingInFirestore,
 } from './lib/firestoreStore';
+import {
+  DEFAULT_NOTIFICATION_PROVIDERS_STATUS,
+  fetchNotificationProvidersStatus,
+  readLocalNotificationLogs,
+  readLocalNotificationPreferences,
+  sendEmailNotificationRequest,
+  sendPushNotificationRequest,
+  sendTelegramNotificationRequest,
+  subscribeForegroundFcmMessages,
+  writeLocalNotificationLogs,
+  writeLocalNotificationPreferences,
+} from './lib/notifications';
 import { t } from './lib/i18n';
 import { loadAllListingMedia, saveListingMedia } from './lib/mediaStorage';
 import { CinematicIntro } from './components/CinematicIntro';
@@ -212,6 +229,26 @@ export default function App() {
   const [paymentMessage, setPaymentMessage] = useState<string | null>(null);
   const [paymentBusy, setPaymentBusy] = useState(false);
 
+  // Free-First Notifications (Resend Free Email, Telegram Bot API, Firebase Cloud Messaging)
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(() =>
+    readLocalNotificationPreferences()
+  );
+  const [notificationStatus, setNotificationStatus] = useState<NotificationProvidersStatus>(
+    DEFAULT_NOTIFICATION_PROVIDERS_STATUS
+  );
+  const [notificationLogs, setNotificationLogs] = useState<NotificationDeliveryLog[]>(() =>
+    readLocalNotificationLogs()
+  );
+  const [livePushToast, setLivePushToast] = useState<{ title: string; body: string } | null>(null);
+
+  const appendNotificationLog = useCallback((log: NotificationDeliveryLog) => {
+    setNotificationLogs((prev) => {
+      const next = [log, ...prev].slice(0, 20);
+      writeLocalNotificationLogs(next);
+      return next;
+    });
+  }, []);
+
   const activeUsername = useMemo(() => {
     if (piUser) return piUser.username;
     if (cloudUser?.displayName) {
@@ -230,18 +267,101 @@ export default function App() {
     [consents]
   );
 
+  const refreshNotificationStatus = useCallback(async () => {
+    const notifStatus = await fetchNotificationProvidersStatus();
+    setNotificationStatus(notifStatus);
+  }, []);
+
   const refreshEnvironment = useCallback(async () => {
-    const [piStatus, provStatus] = await Promise.all([
+    const [piStatus, provStatus, notifStatus] = await Promise.all([
       fetchPiEnvironmentStatus(),
       fetchPaymentProvidersStatus(),
+      fetchNotificationProvidersStatus(),
     ]);
     setPiEnv(piStatus);
     setProvidersStatus(provStatus);
+    setNotificationStatus(notifStatus);
   }, []);
 
   useEffect(() => {
     refreshEnvironment();
   }, [refreshEnvironment]);
+
+  // Listen for foreground Firebase Cloud Messaging push notifications when browser permission is granted
+  useEffect(() => {
+    if (!notificationPrefs.pushConsent || notificationPrefs.pushPermission !== 'granted') return;
+    let active = true;
+    let unsubscribe: () => void = () => undefined;
+    void subscribeForegroundFcmMessages((payload) => {
+      if (!active) return;
+      setLivePushToast(payload);
+    }).then((fn) => {
+      if (active) unsubscribe = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [notificationPrefs.pushConsent, notificationPrefs.pushPermission]);
+
+  const handleUpdateNotificationPrefs = useCallback(
+    (patch: Partial<NotificationPreferences>) => {
+      setNotificationPrefs((prev) => {
+        const next: NotificationPreferences = {
+          ...prev,
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        };
+        writeLocalNotificationPreferences(next);
+        if (cloudUser?.emailVerified) {
+          void saveNotificationPreferencesToFirestore(cloudUser.uid, next).catch(() => undefined);
+        }
+        return next;
+      });
+    },
+    [cloudUser]
+  );
+
+  const handleSendTestEmail = useCallback(async (): Promise<NotificationDeliveryLog> => {
+    const log = await sendEmailNotificationRequest({
+      to: notificationPrefs.emailAddress || cloudUser?.email || '',
+      consent: notificationPrefs.emailConsent,
+      eventType: 'test_email',
+      recipientName: activeUsername,
+      title: 'Free Email Channel Verification',
+      summary:
+        'Your PIONYX transactional email alerts are connected via the Resend Free plan. You will receive signup, order, NEED/OFFER, and invoice notifications based on your consent toggles.',
+    });
+    appendNotificationLog(log);
+    return log;
+  }, [notificationPrefs, cloudUser, activeUsername, appendNotificationLog]);
+
+  const handleSendTestTelegram = useCallback(async (): Promise<NotificationDeliveryLog> => {
+    const log = await sendTelegramNotificationRequest({
+      chatId: notificationPrefs.telegramChatId,
+      consent: notificationPrefs.telegramConsent,
+      eventType: 'test_telegram',
+      title: 'Telegram Bot Alerts Verified',
+      summary:
+        'Your PIONYX voluntary Telegram alerts are active. You will receive order updates, matching NEED/OFFER alerts, and important notices only while consent stays enabled.',
+    });
+    appendNotificationLog(log);
+    return log;
+  }, [notificationPrefs, appendNotificationLog]);
+
+  const handleSendTestPush = useCallback(async (): Promise<NotificationDeliveryLog> => {
+    const log = await sendPushNotificationRequest({
+      token: notificationPrefs.fcmToken,
+      consent: notificationPrefs.pushConsent,
+      permission: notificationPrefs.pushPermission,
+      eventType: 'test_push',
+      title: 'PIONYX · Push Alerts Ready',
+      body: 'Firebase Cloud Messaging alerts are ready for new messages, order updates, and Smart Matching.',
+    });
+    appendNotificationLog(log);
+    return log;
+  }, [notificationPrefs, appendNotificationLog]);
 
   // Hydrate locally persisted photos & videos from IndexedDB on startup
   useEffect(() => {
@@ -330,11 +450,24 @@ export default function App() {
       }
     });
 
+    const unsubNotifPrefs = subscribeUserNotificationPreferences(cloudUser.uid, (cloudPrefs) => {
+      setNotificationPrefs((prev) => {
+        const merged: NotificationPreferences = {
+          ...prev,
+          ...cloudPrefs,
+          emailAddress: cloudPrefs.emailAddress || prev.emailAddress || cloudUser.email,
+        };
+        writeLocalNotificationPreferences(merged);
+        return merged;
+      });
+    });
+
     return () => {
       unsubListings();
       unsubOrders();
       unsubDocs();
       unsubConsents();
+      unsubNotifPrefs();
     };
   }, [cloudUser, language, piUser?.username, piUser?.uid]);
 
@@ -376,7 +509,26 @@ export default function App() {
     setCloudAuthLoading(true);
     setCloudAuthError(null);
     try {
-      await signInWithGoogleCloudAccount();
+      const signedIn = await signInWithGoogleCloudAccount();
+      if (signedIn.email) {
+        setNotificationPrefs((prev) => {
+          const next = { ...prev, emailAddress: prev.emailAddress || signedIn.email || '' };
+          writeLocalNotificationPreferences(next);
+          return next;
+        });
+        // Trigger welcome email strictly if user already enabled email consent
+        if (notificationPrefs.emailConsent && notificationPrefs.emailSignup) {
+          void sendEmailNotificationRequest({
+            to: notificationPrefs.emailAddress || signedIn.email,
+            consent: true,
+            eventType: 'signup_welcome',
+            recipientName: signedIn.displayName || activeUsername,
+            title: 'Welcome to PIONYX – Smart Pioneer Exchange',
+            summary:
+              'Your verified Cloud Account is now connected to PIONYX (Pi Testnet). Your listings, chat, orders, and PDF invoices are safely synced.',
+          }).then(appendNotificationLog);
+        }
+      }
     } catch (err) {
       const msg =
         err instanceof Error
@@ -386,7 +538,7 @@ export default function App() {
     } finally {
       setCloudAuthLoading(false);
     }
-  }, []);
+  }, [notificationPrefs, activeUsername, appendNotificationLog]);
 
   const handleSignOutCloud = useCallback(async () => {
     setCloudAuthError(null);
@@ -573,8 +725,60 @@ export default function App() {
       } else {
         setMatchBanner(null);
       }
+
+      // Free-First consent-checked notifications for NEED/OFFER publish & Smart Matches
+      if (notificationPrefs.emailConsent && notificationPrefs.emailListingUpdates && notificationPrefs.emailAddress) {
+        void sendEmailNotificationRequest({
+          to: notificationPrefs.emailAddress,
+          consent: true,
+          eventType: newlyCreatedForPost.length > 0 ? 'smart_match' : 'listing_update',
+          recipientName: activeUsername,
+          listingType: newListing.type,
+          title: newListing.title,
+          location: newListing.location,
+          amountPi: newListing.pricePi,
+          summary:
+            newlyCreatedForPost.length > 0
+              ? `Your ${newListing.type} "${newListing.title}" is live and instantly matched with ${newlyCreatedForPost.length} compatible listing(s).`
+              : `Your ${newListing.type} "${newListing.title}" (${newListing.quantity} ${newListing.unit} at ${newListing.pricePi} π) is now live on PIONYX.`,
+        }).then(appendNotificationLog);
+      }
+
+      if (
+        newlyCreatedForPost.length > 0 &&
+        notificationPrefs.telegramConsent &&
+        notificationPrefs.telegramSmartMatches &&
+        notificationPrefs.telegramChatId
+      ) {
+        void sendTelegramNotificationRequest({
+          chatId: notificationPrefs.telegramChatId,
+          consent: true,
+          eventType: 'smart_match',
+          title: `Smart Match for ${newListing.title}`,
+          amountPi: newListing.pricePi,
+          summary: `Found ${newlyCreatedForPost.length} compatible ${
+            newListing.type === 'NEED' ? 'OFFER' : 'NEED'
+          } match(es) in ${newListing.location}. Open PIONYX Matches to chat and agree terms.`,
+        }).then(appendNotificationLog);
+      }
+
+      if (
+        newlyCreatedForPost.length > 0 &&
+        notificationPrefs.pushConsent &&
+        notificationPrefs.pushSmartMatches &&
+        notificationPrefs.pushPermission === 'granted'
+      ) {
+        void sendPushNotificationRequest({
+          token: notificationPrefs.fcmToken,
+          consent: true,
+          permission: notificationPrefs.pushPermission,
+          eventType: 'smart_match',
+          title: 'PIONYX Smart Match Found',
+          body: `${newlyCreatedForPost.length} compatible match(es) found for "${newListing.title}" (${newListing.pricePi} π).`,
+        }).then(appendNotificationLog);
+      }
     },
-    [listings, matches, activeUsername, piUser, cloudUser, language]
+    [listings, matches, activeUsername, piUser, cloudUser, language, notificationPrefs, appendNotificationLog]
   );
 
   const handleToggleAgreement = useCallback((matchId: string, side: 'buyer' | 'seller') => {
@@ -647,8 +851,24 @@ export default function App() {
         ...prev,
         [match.id]: [...(prev[match.id] || []), localMsg],
       }));
+
+      // Consent-checked Firebase Push alert for new direct chat message
+      if (
+        notificationPrefs.pushConsent &&
+        notificationPrefs.pushMessages &&
+        notificationPrefs.pushPermission === 'granted'
+      ) {
+        void sendPushNotificationRequest({
+          token: notificationPrefs.fcmToken,
+          consent: true,
+          permission: notificationPrefs.pushPermission,
+          eventType: 'new_message',
+          title: `New PIONYX Chat · @${activeUsername}`,
+          body: body.trim().slice(0, 140),
+        }).then(appendNotificationLog);
+      }
     },
-    [cloudUser, activeUsername]
+    [cloudUser, activeUsername, notificationPrefs, appendNotificationLog]
   );
 
   const handleGenerateMatchDocument = useCallback(
@@ -770,6 +990,64 @@ export default function App() {
               void updateOrderCompletionInFirestore(completedTx).catch(() => undefined);
               void saveBillingDocToFirestore(autoReceipt, cloudUser.uid).catch(() => undefined);
             }
+
+            // Consent-checked order completion + invoice alerts (Email, Telegram, FCM Push)
+            if (notificationPrefs.emailConsent && notificationPrefs.emailAddress) {
+              if (notificationPrefs.emailOrders) {
+                void sendEmailNotificationRequest({
+                  to: notificationPrefs.emailAddress,
+                  consent: true,
+                  eventType: 'order_confirmation',
+                  recipientName: activeUsername,
+                  orderId: completedTx.orderId,
+                  title: completedTx.title,
+                  amountPi: completedTx.grossPi,
+                  summary: `Order ${completedTx.orderId} is confirmed completed by both Buyer and Seller. Final PDF receipt ${autoReceipt.documentNumber} is ready.`,
+                }).then(appendNotificationLog);
+              }
+              if (notificationPrefs.emailInvoices) {
+                void sendEmailNotificationRequest({
+                  to: notificationPrefs.emailAddress,
+                  consent: true,
+                  eventType: 'invoice_issued',
+                  recipientName: activeUsername,
+                  orderId: completedTx.orderId,
+                  documentNumber: autoReceipt.documentNumber,
+                  title: completedTx.title,
+                  amountPi: completedTx.grossPi,
+                  summary: `Your verified Pi receipt (${autoReceipt.documentNumber}) has been generated and saved in PIONYX History.`,
+                }).then(appendNotificationLog);
+              }
+            }
+            if (
+              notificationPrefs.telegramConsent &&
+              notificationPrefs.telegramOrders &&
+              notificationPrefs.telegramChatId
+            ) {
+              void sendTelegramNotificationRequest({
+                chatId: notificationPrefs.telegramChatId,
+                consent: true,
+                eventType: 'order_update',
+                orderId: completedTx.orderId,
+                title: `Order Completed · ${completedTx.title}`,
+                amountPi: completedTx.grossPi,
+                summary: `Both Buyer and Seller confirmed completion. Receipt ${autoReceipt.documentNumber} is ready in PIONYX.`,
+              }).then(appendNotificationLog);
+            }
+            if (
+              notificationPrefs.pushConsent &&
+              notificationPrefs.pushOrders &&
+              notificationPrefs.pushPermission === 'granted'
+            ) {
+              void sendPushNotificationRequest({
+                token: notificationPrefs.fcmToken,
+                consent: true,
+                permission: notificationPrefs.pushPermission,
+                eventType: 'order_update',
+                title: `Order ${completedTx.orderId} Completed`,
+                body: `Dual confirmation finished. Receipt ${autoReceipt.documentNumber} is ready.`,
+              }).then(appendNotificationLog);
+            }
             return completedTx;
           }
 
@@ -794,7 +1072,7 @@ export default function App() {
         })
       );
     },
-    [cloudUser]
+    [cloudUser, notificationPrefs, activeUsername, appendNotificationLog]
   );
 
   const handleHoldOrderForDispute = useCallback(
@@ -1055,6 +1333,48 @@ export default function App() {
                   : m
               )
             );
+            // Consent-checked order confirmation notifications on verified Pi payment
+            if (notificationPrefs.emailConsent && notificationPrefs.emailOrders && notificationPrefs.emailAddress) {
+              void sendEmailNotificationRequest({
+                to: notificationPrefs.emailAddress,
+                consent: true,
+                eventType: 'order_confirmation',
+                recipientName: activeUsername,
+                orderId,
+                title: offer.title,
+                amountPi: match.grossPi,
+                summary: `Pi Testnet payment for order ${orderId} has been verified on server. Proceed to delivery/work and dual confirmation.`,
+              }).then(appendNotificationLog);
+            }
+            if (
+              notificationPrefs.telegramConsent &&
+              notificationPrefs.telegramOrders &&
+              notificationPrefs.telegramChatId
+            ) {
+              void sendTelegramNotificationRequest({
+                chatId: notificationPrefs.telegramChatId,
+                consent: true,
+                eventType: 'order_update',
+                orderId,
+                title: `Pi Payment Verified · ${offer.title}`,
+                amountPi: match.grossPi,
+                summary: `Order ${orderId} payment verified on Pi Testnet. Proceed to delivery & dual confirmation.`,
+              }).then(appendNotificationLog);
+            }
+            if (
+              notificationPrefs.pushConsent &&
+              notificationPrefs.pushOrders &&
+              notificationPrefs.pushPermission === 'granted'
+            ) {
+              void sendPushNotificationRequest({
+                token: notificationPrefs.fcmToken,
+                consent: true,
+                permission: notificationPrefs.pushPermission,
+                eventType: 'order_update',
+                title: `Order ${orderId} Confirmed`,
+                body: `Pi Testnet payment verified (${match.grossPi} π) for "${offer.title}".`,
+              }).then(appendNotificationLog);
+            }
           } else if (update.status === 'cancelled' || update.status === 'failed') {
             setPaymentBusy(false);
             setMatches((prev) =>
@@ -1064,7 +1384,7 @@ export default function App() {
         },
       });
     },
-    [piEnv.network, piUser, cloudUser]
+    [piEnv.network, piUser, cloudUser, notificationPrefs, activeUsername, appendNotificationLog]
   );
 
   const activeMatchCount = useMemo(
@@ -1158,6 +1478,18 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                setAccountSubTab('notifications');
+                setActiveTab('account');
+              }}
+              className="inline-flex items-center gap-1 text-[#C4B5FD] hover:text-white font-medium whitespace-nowrap cursor-pointer"
+            >
+              <Bell className="h-3.5 w-3.5 text-[#F6CA65]" aria-hidden="true" />
+              <span>{t(language, 'alertsQuickLink')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 setAccountSubTab('legal');
                 setActiveTab('account');
               }}
@@ -1195,6 +1527,30 @@ export default function App() {
             )}
           </div>
         </div>
+
+        {/* Live foreground Firebase Push alert banner */}
+        {livePushToast && (
+          <div
+            role="status"
+            className="rounded-2xl border border-[#7C3AED]/45 bg-[#1B152B] px-4 py-3 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 text-xs sm:text-sm text-white">
+              <Bell className="h-4 w-4 text-[#F6CA65] shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">{livePushToast.title}</p>
+                <p className="text-[#C7BFE0] text-xs mt-0.5">{livePushToast.body}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss push alert"
+              onClick={() => setLivePushToast(null)}
+              className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#A89FC2] hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         {/* Instant Smart Match notification banner */}
         {matchBanner && (
@@ -1321,6 +1677,14 @@ export default function App() {
             onSubmitAppeal={handleSubmitAppeal}
             onAdvanceDisputeStage={handleAdvanceDisputeStage}
             onAcceptAllPolicies={handleAcceptAllPolicies}
+            notificationPrefs={notificationPrefs}
+            notificationStatus={notificationStatus}
+            notificationLogs={notificationLogs}
+            onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
+            onRefreshNotificationStatus={refreshNotificationStatus}
+            onSendTestEmail={handleSendTestEmail}
+            onSendTestTelegram={handleSendTestTelegram}
+            onSendTestPush={handleSendTestPush}
           />
         )}
       </main>

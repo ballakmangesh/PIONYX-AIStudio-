@@ -5,7 +5,13 @@ import {
   MAX_VIDEO_SIZE_BYTES,
   validateMediaFile,
 } from '../src/lib/mediaStorage';
-import { INTRO_STORYBOARD_SCENES } from '../src/data/introStoryboard';
+import {
+  CINEMA_FINALE_COPY,
+  INTRO_SFX_CUES,
+  INTRO_TIMELINE_BEATS,
+  INTRO_TOTAL_DURATION_SEC,
+  getActiveAct,
+} from '../src/data/introTimeline';
 import { SUPPORTED_CURRENCIES } from '../src/types/pionyx';
 import { DEFAULT_PAYMENT_PROVIDERS_STATUS } from '../src/lib/piSdk';
 
@@ -70,14 +76,28 @@ runTest('Media validator accepts photos & videos and enforces size/MIME safety l
   assert.equal(unsupported.valid, false);
 });
 
-runTest('Intro video storyboard provides English and Hindi subtitles & narration for all scenes', () => {
-  assert.equal(INTRO_STORYBOARD_SCENES.length, 6);
-  for (const scene of INTRO_STORYBOARD_SCENES) {
-    assert.ok(scene.en.subtitle.length > 10, `Missing EN subtitle in ${scene.id}`);
-    assert.ok(scene.en.narration.length > 20, `Missing EN narration in ${scene.id}`);
-    assert.ok(scene.hi.subtitle.length > 10, `Missing HI subtitle in ${scene.id}`);
-    assert.ok(scene.hi.narration.length > 20, `Missing HI narration in ${scene.id}`);
+runTest('30-second cinematic intro timeline has synchronized EN/HI subtitles, SFX cues, and exact finale copy', () => {
+  assert.equal(INTRO_TOTAL_DURATION_SEC, 30);
+  assert.equal(INTRO_TIMELINE_BEATS.length, 5);
+  assert.equal(getActiveAct(1), 'ignition');
+  assert.equal(getActiveAct(8), 'earth');
+  assert.equal(getActiveAct(18), 'logo');
+  assert.equal(getActiveAct(27), 'finale');
+
+  for (const beat of INTRO_TIMELINE_BEATS) {
+    assert.ok(beat.startSec >= 0 && beat.endSec <= 30);
+    assert.ok(beat.en.subtitle.length > 10);
+    assert.ok(beat.en.narration.length > 20);
+    assert.ok(beat.hi.subtitle.length > 10);
+    assert.ok(beat.hi.narration.length > 20);
   }
+  for (const cue of INTRO_SFX_CUES) {
+    assert.ok(cue.timeSec > 0 && cue.timeSec < 30);
+  }
+
+  assert.equal(CINEMA_FINALE_COPY.en.brandLine, 'PIONYX – SMART PIONEER EXCHANGE');
+  assert.equal(CINEMA_FINALE_COPY.en.headline, 'EVERY NEED. EVERY OFFER. EVERY OPPORTUNITY.');
+  assert.equal(CINEMA_FINALE_COPY.en.subheadline, 'ONE GLOBAL MARKETPLACE FOR EVERYONE.');
 });
 
 runTest('Pi-only mode and Pi Testnet / Mainnet lock remain strictly enforced', () => {

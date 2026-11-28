@@ -5,6 +5,19 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import {
+  checkNotificationRateLimit,
+  createTelegramConnectLink,
+  getNotificationProvidersStatus,
+  handleTelegramWebhookUpdate,
+  sendFcmPush,
+  sendResendEmail,
+  sendTelegramMessage,
+  verifyTelegramConnectLink,
+  type EmailEventType,
+  type PushEventType,
+  type TelegramEventType,
+} from './server/notifications.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,8 +25,33 @@ const __dirname = path.dirname(__filename);
 const PI_API_BASE = 'https://api.minepi.com/v2';
 const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{4,128}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const PHONE_REGEX = /^\+?[0-9\s-]{8,20}$/;
+const TELEGRAM_CHAT_ID_REGEX = /^-?\d{5,20}$/;
 const SELLER_FEE_RATE = 0.02;
+
+const ALLOWED_EMAIL_EVENTS = new Set<EmailEventType>([
+  'signup_welcome',
+  'order_confirmation',
+  'listing_update',
+  'smart_match',
+  'invoice_issued',
+  'test_email',
+]);
+
+const ALLOWED_TELEGRAM_EVENTS = new Set<TelegramEventType>([
+  'order_update',
+  'smart_match',
+  'listing_update',
+  'invoice_issued',
+  'important',
+  'test_telegram',
+]);
+
+const ALLOWED_PUSH_EVENTS = new Set<PushEventType>([
+  'new_message',
+  'order_update',
+  'smart_match',
+  'test_push',
+]);
 
 // In-memory anti-replay & duplicate transaction guards (supplemented by Firestore persistence)
 const completedPaymentIds = new Set<string>();
@@ -69,13 +107,7 @@ function getProviderReadiness() {
   const isSandbox = process.env.PI_SANDBOX !== 'false';
   const piConfigured = Boolean(process.env.PI_API_KEY?.trim());
   const liveApproved = isLivePaymentsApproved();
-
-  const emailConfigured = Boolean(
-    process.env.BILLING_EMAIL_PROVIDER?.trim() && process.env.BILLING_EMAIL_API_KEY?.trim()
-  );
-  const smsConfigured = Boolean(
-    process.env.BILLING_SMS_PROVIDER?.trim() && process.env.BILLING_SMS_API_KEY?.trim()
-  );
+  const notifStatus = getNotificationProvidersStatus();
 
   return {
     livePaymentsApproved: liveApproved,
@@ -98,8 +130,10 @@ function getProviderReadiness() {
       },
     },
     notifications: {
-      emailConfigured,
-      smsConfigured,
+      emailConfigured: notifStatus.resend.configured,
+      telegramConfigured: notifStatus.telegram.configured,
+      pushConfigured: notifStatus.fcm.serverConfigured,
+      smsConfigured: false,
     },
   };
 }
@@ -177,12 +211,187 @@ async function startServer() {
     res.json(getProviderReadiness());
   });
 
-  // Billing email / SMS dispatch endpoint — validates inputs and never fakes delivery
-  app.post('/api/billing/notify', (req: Request, res: Response) => {
-    const { documentNumber, channel, recipient } = req.body as {
+  // ==================== FREE-FIRST NOTIFICATION API (RESEND, TELEGRAM, FCM) ====================
+
+  // Live readiness for free notification channels (never exposes API keys or secrets)
+  app.get('/api/notifications/status', (_req: Request, res: Response) => {
+    res.json(getNotificationProvidersStatus());
+  });
+
+  // 1. Resend Free Plan transactional email endpoint (strict consent check + rate limit)
+  app.post('/api/notifications/email', async (req: Request, res: Response) => {
+    const ipKey = `email:${req.ip || 'unknown'}`;
+    if (!checkNotificationRateLimit(ipKey)) {
+      res.status(429).json({
+        sent: false,
+        code: 'RATE_LIMITED',
+        message: 'Too many email requests in a short window. Please wait a few minutes to protect free quota.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const rawEvent = typeof body.eventType === 'string' ? body.eventType : 'test_email';
+    if (!ALLOWED_EMAIL_EVENTS.has(rawEvent as EmailEventType)) {
+      res.status(400).json({ sent: false, code: 'INVALID_EVENT_TYPE', message: 'Unsupported email eventType.' });
+      return;
+    }
+
+    const result = await sendResendEmail({
+      to: typeof body.to === 'string' ? body.to : '',
+      consent: body.consent === true,
+      eventType: rawEvent as EmailEventType,
+      recipientName: typeof body.recipientName === 'string' ? body.recipientName : undefined,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      summary: typeof body.summary === 'string' ? body.summary : undefined,
+      orderId: typeof body.orderId === 'string' ? body.orderId : undefined,
+      documentNumber: typeof body.documentNumber === 'string' ? body.documentNumber : undefined,
+      amountPi: typeof body.amountPi === 'number' ? body.amountPi : undefined,
+      listingType: body.listingType === 'NEED' || body.listingType === 'OFFER' ? body.listingType : undefined,
+      location: typeof body.location === 'string' ? body.location : undefined,
+    });
+
+    res.status(result.httpStatus).json({
+      sent: result.sent,
+      provider: result.provider,
+      id: result.id,
+      code: result.code,
+      message: result.message,
+    });
+  });
+
+  // 2a. Official Telegram Bot API — generate voluntary user connection deep-link
+  app.post('/api/notifications/telegram/link-start', async (req: Request, res: Response) => {
+    const ipKey = `tg_link:${req.ip || 'unknown'}`;
+    if (!checkNotificationRateLimit(ipKey, 20)) {
+      res.status(429).json({
+        configured: false,
+        code: 'RATE_LIMITED',
+        message: 'Please wait a moment before generating another Telegram link.',
+      });
+      return;
+    }
+    const result = await createTelegramConnectLink();
+    res.status(result.httpStatus).json(result);
+  });
+
+  // 2b. Official Telegram Bot API — verify voluntary /start link
+  app.post('/api/notifications/telegram/link-verify', async (req: Request, res: Response) => {
+    const { token } = req.body as { token?: unknown };
+    const result = await verifyTelegramConnectLink(typeof token === 'string' ? token : '');
+    res.status(result.httpStatus).json(result);
+  });
+
+  // 2c. Official Telegram Bot API — optional webhook receiver (protected by secret header)
+  app.post('/api/notifications/telegram/webhook', (req: Request, res: Response) => {
+    const secretHeader = req.header('X-Telegram-Bot-Api-Secret-Token');
+    const result = handleTelegramWebhookUpdate(
+      secretHeader,
+      req.body as {
+        message?: {
+          text?: string;
+          chat?: { id?: number | string; username?: string; first_name?: string };
+        };
+      }
+    );
+    res.status(result.httpStatus).json(result);
+  });
+
+  // 2d. Official Telegram Bot API — consent-enforced message dispatch
+  app.post('/api/notifications/telegram/send', async (req: Request, res: Response) => {
+    const ipKey = `telegram:${req.ip || 'unknown'}`;
+    if (!checkNotificationRateLimit(ipKey)) {
+      res.status(429).json({
+        sent: false,
+        code: 'RATE_LIMITED',
+        message: 'Too many Telegram alert requests. Please wait a few minutes.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const rawEvent = typeof body.eventType === 'string' ? body.eventType : 'test_telegram';
+    if (!ALLOWED_TELEGRAM_EVENTS.has(rawEvent as TelegramEventType)) {
+      res.status(400).json({ sent: false, code: 'INVALID_EVENT_TYPE', message: 'Unsupported Telegram eventType.' });
+      return;
+    }
+
+    const result = await sendTelegramMessage({
+      chatId: typeof body.chatId === 'string' ? body.chatId : '',
+      consent: body.consent === true,
+      eventType: rawEvent as TelegramEventType,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      summary: typeof body.summary === 'string' ? body.summary : undefined,
+      orderId: typeof body.orderId === 'string' ? body.orderId : undefined,
+      amountPi: typeof body.amountPi === 'number' ? body.amountPi : undefined,
+    });
+
+    res.status(result.httpStatus).json({
+      sent: result.sent,
+      provider: result.provider,
+      messageId: result.messageId,
+      code: result.code,
+      message: result.message,
+    });
+  });
+
+  // 3. Firebase Cloud Messaging (FCM HTTP v1, Free Spark plan) — permission-enforced push dispatch
+  app.post('/api/notifications/push/send', async (req: Request, res: Response) => {
+    const ipKey = `push:${req.ip || 'unknown'}`;
+    if (!checkNotificationRateLimit(ipKey)) {
+      res.status(429).json({
+        sent: false,
+        code: 'RATE_LIMITED',
+        message: 'Too many push requests in a short window. Please wait a few minutes.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const rawEvent = typeof body.eventType === 'string' ? body.eventType : 'test_push';
+    if (!ALLOWED_PUSH_EVENTS.has(rawEvent as PushEventType)) {
+      res.status(400).json({ sent: false, code: 'INVALID_EVENT_TYPE', message: 'Unsupported push eventType.' });
+      return;
+    }
+
+    const result = await sendFcmPush({
+      token: typeof body.token === 'string' ? body.token : '',
+      consent: body.consent === true,
+      eventType: rawEvent as PushEventType,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      body: typeof body.body === 'string' ? body.body : undefined,
+      clickUrl: typeof body.clickUrl === 'string' ? body.clickUrl : undefined,
+    });
+
+    res.status(result.httpStatus).json({
+      sent: result.sent,
+      provider: result.provider,
+      messageName: result.messageName,
+      code: result.code,
+      message: result.message,
+    });
+  });
+
+  // Billing invoice notification endpoint — Free-First: Resend Free Email or consented Telegram (no paid SMS)
+  app.post('/api/billing/notify', async (req: Request, res: Response) => {
+    const ipKey = `billing:${req.ip || 'unknown'}`;
+    if (!checkNotificationRateLimit(ipKey)) {
+      res.status(429).json({
+        sent: false,
+        code: 'RATE_LIMITED',
+        error: 'Too many billing notification requests. Please wait a few minutes.',
+      });
+      return;
+    }
+
+    const { documentNumber, channel, recipient, title, amountPi, orderId, consent } = req.body as {
       documentNumber?: unknown;
       channel?: unknown;
       recipient?: unknown;
+      title?: unknown;
+      amountPi?: unknown;
+      orderId?: unknown;
+      consent?: unknown;
     };
 
     if (typeof documentNumber !== 'string' || !SAFE_ID_REGEX.test(documentNumber)) {
@@ -190,49 +399,78 @@ async function startServer() {
       return;
     }
 
-    if (channel !== 'email' && channel !== 'sms') {
-      res.status(400).json({ sent: false, error: 'Channel must be email or sms.' });
-      return;
-    }
-
-    if (typeof recipient !== 'string') {
-      res.status(400).json({ sent: false, error: 'Valid recipient address or phone is required.' });
-      return;
-    }
-
-    const trimmed = recipient.trim();
-    if (channel === 'email' && !EMAIL_REGEX.test(trimmed)) {
-      res.status(400).json({ sent: false, error: 'Please provide a valid email address.' });
-      return;
-    }
-    if (channel === 'sms' && !PHONE_REGEX.test(trimmed)) {
-      res.status(400).json({ sent: false, error: 'Please provide a valid phone number.' });
-      return;
-    }
-
-    const readiness = getProviderReadiness();
-    const isConfigured =
-      channel === 'email'
-        ? readiness.notifications.emailConfigured
-        : readiness.notifications.smsConfigured;
-
-    if (!isConfigured) {
-      res.status(503).json({
+    if (channel === 'sms') {
+      res.status(410).json({
         sent: false,
-        code: 'NOTIFICATION_PROVIDER_NOT_CONFIGURED',
-        error: `Verified ${channel.toUpperCase()} delivery requires configuring ${
-          channel === 'email'
-            ? 'BILLING_EMAIL_PROVIDER / BILLING_EMAIL_API_KEY'
-            : 'BILLING_SMS_PROVIDER / BILLING_SMS_API_KEY'
-        } on the server. Your downloadable PDF invoice remains permanently saved in your PIONYX account.`,
+        code: 'PAID_SMS_DISABLED',
+        error:
+          'Paid SMS gateways are disabled under PIONYX Free-First policy. Use free Resend Email or voluntary Telegram alerts instead.',
       });
       return;
     }
 
-    res.status(501).json({
-      sent: false,
-      code: 'NOTIFICATION_ADAPTER_PENDING',
-      error: `Connect your ${channel.toUpperCase()} provider SDK adapter in server.ts to transmit live notifications.`,
+    if (channel !== 'email' && channel !== 'telegram') {
+      res.status(400).json({ sent: false, error: 'Channel must be email or telegram.' });
+      return;
+    }
+
+    if (typeof recipient !== 'string') {
+      res.status(400).json({ sent: false, error: 'Valid recipient is required.' });
+      return;
+    }
+
+    const trimmed = recipient.trim();
+    if (channel === 'email') {
+      if (!EMAIL_REGEX.test(trimmed)) {
+        res.status(400).json({ sent: false, error: 'Please provide a valid email address.' });
+        return;
+      }
+      const result = await sendResendEmail({
+        to: trimmed,
+        consent: consent !== false,
+        eventType: 'invoice_issued',
+        documentNumber,
+        orderId: typeof orderId === 'string' ? orderId : undefined,
+        title: typeof title === 'string' ? title : `Billing Document ${documentNumber}`,
+        amountPi: typeof amountPi === 'number' ? amountPi : undefined,
+        summary: `Your PIONYX Pi billing document (${documentNumber}) is ready and permanently saved in your PIONYX History tab for PDF download.`,
+      });
+      res.status(result.httpStatus).json({
+        sent: result.sent,
+        code: result.code,
+        error: result.sent ? undefined : result.message,
+        message: result.message,
+      });
+      return;
+    }
+
+    // Telegram invoice notification requires explicit consent === true
+    if (consent !== true) {
+      res.status(403).json({
+        sent: false,
+        code: 'CONSENT_REQUIRED',
+        error: 'Explicit user consent is required before sending Telegram invoice alerts.',
+      });
+      return;
+    }
+    if (!TELEGRAM_CHAT_ID_REGEX.test(trimmed)) {
+      res.status(400).json({ sent: false, error: 'Please provide a valid numeric Telegram Chat ID.' });
+      return;
+    }
+    const result = await sendTelegramMessage({
+      chatId: trimmed,
+      consent: true,
+      eventType: 'invoice_issued',
+      orderId: typeof orderId === 'string' ? orderId : undefined,
+      title: `Invoice ${documentNumber}`,
+      amountPi: typeof amountPi === 'number' ? amountPi : undefined,
+      summary: `Your verified PIONYX Pi invoice (${documentNumber}) is ready in your PIONYX History tab.`,
+    });
+    res.status(result.httpStatus).json({
+      sent: result.sent,
+      code: result.code,
+      error: result.sent ? undefined : result.message,
+      message: result.message,
     });
   });
 

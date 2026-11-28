@@ -150,6 +150,8 @@ export const DEFAULT_PAYMENT_PROVIDERS_STATUS: PaymentProvidersStatus = {
   },
   notifications: {
     emailConfigured: false,
+    telegramConfigured: false,
+    pushConfigured: false,
     smsConfigured: false,
   },
 };
@@ -168,8 +170,12 @@ export async function fetchPaymentProvidersStatus(): Promise<PaymentProvidersSta
 
 export async function dispatchBillingNotification(params: {
   documentNumber: string;
-  channel: 'email' | 'sms';
+  channel: 'email' | 'telegram';
   recipient: string;
+  title?: string;
+  orderId?: string;
+  amountPi?: number;
+  consent?: boolean;
 }): Promise<{ sent: boolean; message: string }> {
   try {
     const res = await fetch('/api/billing/notify', {
@@ -177,10 +183,11 @@ export async function dispatchBillingNotification(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    const data = (await res.json()) as { sent?: boolean; error?: string };
+    const data = (await res.json()) as { sent?: boolean; error?: string; message?: string };
     return {
       sent: Boolean(res.ok && data.sent),
       message:
+        data.message ||
         data.error ||
         (res.ok ? 'Notification dispatched.' : 'Notification provider is not configured on server.'),
     };

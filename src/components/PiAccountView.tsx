@@ -16,6 +16,9 @@ import type {
   DisputeCategory,
   IntroLanguage,
   LegalConsentRecord,
+  NotificationDeliveryLog,
+  NotificationPreferences,
+  NotificationProvidersStatus,
   PaymentProvidersStatus,
   PiAuthenticatedUser,
   PiEnvironmentStatus,
@@ -26,8 +29,9 @@ import type { DatabaseConnectivityState } from '../lib/firebase';
 import { t } from '../lib/i18n';
 import { TrustDisputesView } from './TrustDisputesView';
 import { LegalPoliciesView } from './LegalPoliciesView';
+import { NotificationsView } from './NotificationsView';
 
-export type AccountSubTab = 'payments' | 'trust' | 'legal';
+export type AccountSubTab = 'payments' | 'notifications' | 'trust' | 'legal';
 
 interface PiAccountViewProps {
   activeSubTab: AccountSubTab;
@@ -64,6 +68,14 @@ interface PiAccountViewProps {
   onSubmitAppeal: (disputeId: string, appealStatement: string) => void;
   onAdvanceDisputeStage: (disputeId: string, stage: DisputeCase['stage']) => void;
   onAcceptAllPolicies: (jurisdictionNote: string) => void;
+  notificationPrefs: NotificationPreferences;
+  notificationStatus: NotificationProvidersStatus;
+  notificationLogs: NotificationDeliveryLog[];
+  onUpdateNotificationPrefs: (patch: Partial<NotificationPreferences>) => void;
+  onRefreshNotificationStatus: () => Promise<void>;
+  onSendTestEmail: () => Promise<NotificationDeliveryLog>;
+  onSendTestTelegram: () => Promise<NotificationDeliveryLog>;
+  onSendTestPush: () => Promise<NotificationDeliveryLog>;
 }
 
 export function PiAccountView({
@@ -95,6 +107,14 @@ export function PiAccountView({
   onSubmitAppeal,
   onAdvanceDisputeStage,
   onAcceptAllPolicies,
+  notificationPrefs,
+  notificationStatus,
+  notificationLogs,
+  onUpdateNotificationPrefs,
+  onRefreshNotificationStatus,
+  onSendTestEmail,
+  onSendTestTelegram,
+  onSendTestPush,
 }: PiAccountViewProps) {
   const currentUsername = piUser
     ? piUser.username
@@ -122,6 +142,7 @@ export function PiAccountView({
           {(
             [
               { id: 'payments', label: t(language, 'subtabAccount') },
+              { id: 'notifications', label: t(language, 'subtabNotifications') },
               { id: 'trust', label: `${t(language, 'subtabTrust')} (${disputes.length})` },
               { id: 'legal', label: t(language, 'subtabLegal') },
             ] as const
@@ -499,24 +520,50 @@ export function PiAccountView({
                 </div>
               </div>
 
-              {/* Automatic PDF Billing & Optional Email/SMS */}
+              {/* Automatic PDF Billing & Free-First Notifications */}
               <div className="pt-3.5 flex items-start gap-3">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                   <p className="text-sm font-medium text-white">
-                    Automatic PDF Invoices &amp; Optional Email / SMS Dispatch
+                    Automatic PDF Invoices &amp; Free-First Alerts (Email, Telegram, FCM Push)
                   </p>
                   <p className="text-xs text-[#9E94BA] leading-relaxed">
-                    PDF bills, quotations, proformas, and credit/debit notes are generated directly
-                    in PIONYX. Optional Email:{' '}
-                    {providersStatus.notifications.emailConfigured ? 'Configured' : 'Pending SMTP/API'} ·
-                    SMS: {providersStatus.notifications.smsConfigured ? 'Configured' : 'Pending gateway'}.
+                    Resend Free Email:{' '}
+                    {notificationStatus.resend.configured ? 'Live' : 'Pending Render Key'} ·
+                    Telegram Bot:{' '}
+                    {notificationStatus.telegram.configured ? 'Live' : 'Pending Render Key'} ·
+                    Firebase Push:{' '}
+                    {notificationStatus.fcm.serverConfigured ? 'Live' : 'Pending Render Key'} (Paid SMS disabled).
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => onSelectSubTab('notifications')}
+                    className="text-xs font-semibold text-[#F6CA65] hover:underline cursor-pointer"
+                  >
+                    {language === 'hi'
+                      ? 'मुफ़्त नोटिफिकेशन सेटिंग्स खोलें →'
+                      : 'Manage Free Email, Telegram & Push Settings →'}
+                  </button>
                 </div>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {activeSubTab === 'notifications' && (
+        <NotificationsView
+          language={language}
+          preferences={notificationPrefs}
+          status={notificationStatus}
+          deliveryLogs={notificationLogs}
+          cloudSynced={Boolean(cloudUser?.emailVerified)}
+          onUpdatePreferences={onUpdateNotificationPrefs}
+          onRefreshStatus={onRefreshNotificationStatus}
+          onSendTestEmail={onSendTestEmail}
+          onSendTestTelegram={onSendTestTelegram}
+          onSendTestPush={onSendTestPush}
+        />
       )}
 
       {activeSubTab === 'trust' && (

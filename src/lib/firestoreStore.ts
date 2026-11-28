@@ -20,6 +20,7 @@ import type {
   LegalConsentRecord,
   Listing,
   MatchRecord,
+  NotificationPreferences,
   OrderTrackingStage,
   TransactionRecord,
 } from '../types/pionyx';
@@ -698,3 +699,85 @@ export function subscribeUserLegalConsents(
     (error) => handleFirestoreError(error, OperationType.LIST, 'legalConsents')
   );
 }
+
+export async function saveNotificationPreferencesToFirestore(
+  userUid: string,
+  prefs: NotificationPreferences
+): Promise<void> {
+  const path = `notificationPreferences/${userUid}`;
+  const ref = doc(db, 'notificationPreferences', userUid);
+  const baseFields: Record<string, unknown> = {
+    uid: userUid,
+    emailAddress: clampString(prefs.emailAddress || '', 200),
+    emailConsent: Boolean(prefs.emailConsent),
+    emailSignup: Boolean(prefs.emailSignup),
+    emailOrders: Boolean(prefs.emailOrders),
+    emailListingUpdates: Boolean(prefs.emailListingUpdates),
+    emailInvoices: Boolean(prefs.emailInvoices),
+    telegramConsent: Boolean(prefs.telegramConsent),
+    telegramChatId: clampString(prefs.telegramChatId || '', 32),
+    telegramUsername: clampString(prefs.telegramUsername || '', 64),
+    telegramOrders: Boolean(prefs.telegramOrders),
+    telegramSmartMatches: Boolean(prefs.telegramSmartMatches),
+    telegramImportant: Boolean(prefs.telegramImportant),
+    pushConsent: Boolean(prefs.pushConsent),
+    fcmToken: clampString(prefs.fcmToken || '', 512),
+    pushMessages: Boolean(prefs.pushMessages),
+    pushOrders: Boolean(prefs.pushOrders),
+    pushSmartMatches: Boolean(prefs.pushSmartMatches),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      const { uid: _omitUid, ...patchFields } = baseFields;
+      await updateDoc(ref, patchFields);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeUserNotificationPreferences(
+  userUid: string,
+  onUpdate: (prefs: Partial<NotificationPreferences>) => void
+): Unsubscribe {
+  const ref = doc(db, 'notificationPreferences', userUid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      onUpdate({
+        emailAddress: typeof data.emailAddress === 'string' ? data.emailAddress : '',
+        emailConsent: Boolean(data.emailConsent),
+        emailSignup: data.emailSignup !== false,
+        emailOrders: data.emailOrders !== false,
+        emailListingUpdates: data.emailListingUpdates !== false,
+        emailInvoices: data.emailInvoices !== false,
+        telegramConsent: Boolean(data.telegramConsent),
+        telegramChatId: typeof data.telegramChatId === 'string' ? data.telegramChatId : '',
+        telegramUsername: typeof data.telegramUsername === 'string' ? data.telegramUsername : '',
+        telegramOrders: data.telegramOrders !== false,
+        telegramSmartMatches: data.telegramSmartMatches !== false,
+        telegramImportant: data.telegramImportant !== false,
+        pushConsent: Boolean(data.pushConsent),
+        fcmToken: typeof data.fcmToken === 'string' ? data.fcmToken : '',
+        pushMessages: data.pushMessages !== false,
+        pushOrders: data.pushOrders !== false,
+        pushSmartMatches: data.pushSmartMatches !== false,
+        updatedAt: toIsoString(data.updatedAt),
+      });
+    },
+    (error) => {
+      console.warn('Notification preferences listener warning:', error.message);
+    }
+  );
+}
+

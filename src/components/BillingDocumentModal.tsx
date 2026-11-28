@@ -25,8 +25,9 @@ export function BillingDocumentModal({
   language,
   onClose,
 }: BillingDocumentModalProps) {
-  const [channel, setChannel] = useState<'email' | 'sms'>('email');
+  const [channel, setChannel] = useState<'email' | 'telegram'>('email');
   const [recipient, setRecipient] = useState('');
+  const [telegramConsent, setTelegramConsent] = useState(false);
   const [sending, setSending] = useState(false);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const [notifyFeedback, setNotifyFeedback] = useState<{
@@ -67,6 +68,10 @@ export function BillingDocumentModal({
       documentNumber: doc.documentNumber,
       channel,
       recipient: recipient.trim(),
+      title: doc.title,
+      orderId: doc.orderId,
+      amountPi: doc.grossTotal,
+      consent: channel === 'email' ? true : telegramConsent,
     });
     setNotifyFeedback({ ok: result.sent, message: result.message });
     setSending(false);
@@ -261,12 +266,15 @@ export function BillingDocumentModal({
             <form onSubmit={handleDispatch} className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#B8AFCE]">
-                  Send Copy via Verified Email / SMS
+                  Send Copy via Free Email (Resend) or Telegram
                 </span>
                 <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0B0812] border border-white/10">
                   <button
                     type="button"
-                    onClick={() => setChannel('email')}
+                    onClick={() => {
+                      setChannel('email');
+                      setNotifyFeedback(null);
+                    }}
                     className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
                       channel === 'email' ? 'bg-[#261D3D] text-white' : 'text-[#9E94BA]'
                     }`}
@@ -276,24 +284,42 @@ export function BillingDocumentModal({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setChannel('sms')}
+                    onClick={() => {
+                      setChannel('telegram');
+                      setNotifyFeedback(null);
+                    }}
                     className={`min-h-[32px] px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
-                      channel === 'sms' ? 'bg-[#261D3D] text-white' : 'text-[#9E94BA]'
+                      channel === 'telegram' ? 'bg-[#261D3D] text-white' : 'text-[#9E94BA]'
                     }`}
                   >
                     <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>SMS</span>
+                    <span>Telegram</span>
                   </button>
                 </div>
               </div>
 
+              {channel === 'telegram' && (
+                <label className="flex items-start gap-2 text-[11px] text-[#C7BFE0] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={telegramConsent}
+                    onChange={(e) => setTelegramConsent(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-sky-400"
+                  />
+                  <span>
+                    I consent to receive this invoice alert on my connected Telegram Chat ID.
+                  </span>
+                </label>
+              )}
+
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
-                  type={channel === 'email' ? 'email' : 'tel'}
+                  type={channel === 'email' ? 'email' : 'text'}
+                  inputMode={channel === 'telegram' ? 'numeric' : 'email'}
                   required
                   value={recipient}
                   onChange={(e) => setRecipient(e.target.value)}
-                  placeholder={channel === 'email' ? 'pioneer@example.com' : '+91 98765 43210'}
+                  placeholder={channel === 'email' ? 'pioneer@example.com' : 'Telegram Chat ID (e.g. 123456789)'}
                   className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#0B0812] border border-white/12 text-sm text-white placeholder:text-[#6E6589] focus:outline-none focus:border-[#7C3AED]"
                 />
                 <button
@@ -301,7 +327,11 @@ export function BillingDocumentModal({
                   disabled={sending}
                   className="min-h-[44px] px-4 py-2 rounded-xl border border-white/15 bg-[#1B152B] hover:bg-[#261D3D] text-xs font-semibold text-white whitespace-nowrap disabled:opacity-60 cursor-pointer"
                 >
-                  {sending ? 'Checking Provider…' : `Send ${channel.toUpperCase()}`}
+                  {sending
+                    ? 'Sending…'
+                    : channel === 'email'
+                      ? 'Send Email'
+                      : 'Send Telegram'}
                 </button>
               </div>
 

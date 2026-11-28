@@ -9,6 +9,7 @@
 6. **Terminal State Lock**: Completed listings (`fulfilled`), completed matches (`completed`), completed/refunded orders, and resolved disputes cannot be modified by non-admin participants.
 7. **Temporal Integrity**: All `createdAt`, `updatedAt`, `issuedAt`, and `acceptedAt` fields MUST equal `request.time` on writes.
 8. **Zero Blanket Reads**: Every `allow list` explicitly evaluates `resource.data` against `request.auth.uid` (or `visibility == 'public'` on public listings) with zero `get()` calls inside `allow list`.
+9. **Notification PII & Consent Isolation**: `/notificationPreferences/{userId}` stores email, Telegram Chat ID, FCM device tokens, and consent flags strictly isolated to `request.auth.uid == userId` with verified email, bounded string lengths, exact `keys().hasOnly(...)` allowlisting, and `allow delete: if false`.
 
 ## 2. The "Dirty Dozen" Malicious Payloads (Expected: PERMISSION_DENIED)
 1. **Shadow Field Injection on Listing**: Creating a listing with extra ghost field `isVerifiedSeller: true` -> Blocked by `keys().hasOnly(...)`.

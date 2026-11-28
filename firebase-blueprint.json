@@ -899,12 +899,70 @@
         "jurisdictionNote",
         "acceptedAt"
       ]
+    },
+    "NotificationPreferences": {
+      "title": "NotificationPreferences",
+      "description": "Strictly owner-isolated Free-First notification preferences and explicit consent records (Resend Email, Telegram Bot API, Firebase Cloud Messaging).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "emailAddress": { "type": "string", "maxLength": 200 },
+        "emailConsent": { "type": "boolean" },
+        "emailSignup": { "type": "boolean" },
+        "emailOrders": { "type": "boolean" },
+        "emailListingUpdates": { "type": "boolean" },
+        "emailInvoices": { "type": "boolean" },
+        "telegramConsent": { "type": "boolean" },
+        "telegramChatId": { "type": "string", "maxLength": 32 },
+        "telegramUsername": { "type": "string", "maxLength": 64 },
+        "telegramOrders": { "type": "boolean" },
+        "telegramSmartMatches": { "type": "boolean" },
+        "telegramImportant": { "type": "boolean" },
+        "pushConsent": { "type": "boolean" },
+        "fcmToken": { "type": "string", "maxLength": 512 },
+        "pushMessages": { "type": "boolean" },
+        "pushOrders": { "type": "boolean" },
+        "pushSmartMatches": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "emailAddress",
+        "emailConsent",
+        "emailSignup",
+        "emailOrders",
+        "emailListingUpdates",
+        "emailInvoices",
+        "telegramConsent",
+        "telegramChatId",
+        "telegramUsername",
+        "telegramOrders",
+        "telegramSmartMatches",
+        "telegramImportant",
+        "pushConsent",
+        "fcmToken",
+        "pushMessages",
+        "pushOrders",
+        "pushSmartMatches",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user account profiles with PII strictly isolated to the account owner."
+    },
+    "/notificationPreferences/{userId}": {
+      "schema": { "$ref": "#/entities/NotificationPreferences" },
+      "description": "Private Free-First notification consent & channel preferences isolated strictly to the account owner."
     },
     "/listings/{listingId}": {
       "schema": { "$ref": "#/entities/Listing" },

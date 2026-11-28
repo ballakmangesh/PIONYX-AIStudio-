@@ -336,8 +336,77 @@ export interface PaymentProvidersStatus {
   providers: Record<SupportedCurrency, ProviderStatusInfo>;
   notifications: {
     emailConfigured: boolean;
+    telegramConfigured?: boolean;
+    pushConfigured?: boolean;
     smsConfigured: boolean;
   };
+}
+
+export interface NotificationProvidersStatus {
+  freeFirstPolicy: boolean;
+  paidSmsDisabled: boolean;
+  resend: {
+    provider: string;
+    configured: boolean;
+    fromEmail: string;
+    freeTierQuota: string;
+    requiredEnvVars: string[];
+  };
+  telegram: {
+    provider: string;
+    configured: boolean;
+    botUsername: string | null;
+    webhookConfigured: boolean;
+    consentRequired: boolean;
+    freeTierQuota: string;
+    requiredEnvVars: string[];
+  };
+  fcm: {
+    provider: string;
+    serverConfigured: boolean;
+    webPushKeyConfigured: boolean;
+    projectId: string | null;
+    permissionRequired: boolean;
+    freeTierQuota: string;
+    requiredEnvVars: string[];
+  };
+}
+
+export interface NotificationPreferences {
+  // 1. Resend Free Plan (Transactional Email)
+  emailAddress: string;
+  emailConsent: boolean;
+  emailSignup: boolean;
+  emailOrders: boolean;
+  emailListingUpdates: boolean;
+  emailInvoices: boolean;
+
+  // 2. Official Telegram Bot API (Voluntary Opt-In Only)
+  telegramConsent: boolean;
+  telegramChatId: string;
+  telegramUsername: string;
+  telegramOrders: boolean;
+  telegramSmartMatches: boolean;
+  telegramImportant: boolean;
+
+  // 3. Firebase Cloud Messaging (Android & Compatible Browsers)
+  pushConsent: boolean;
+  pushPermission: 'default' | 'granted' | 'denied' | 'unsupported';
+  fcmToken: string;
+  pushMessages: boolean;
+  pushOrders: boolean;
+  pushSmartMatches: boolean;
+
+  updatedAt?: string;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  channel: 'email' | 'telegram' | 'push';
+  eventType: string;
+  status: 'sent' | 'local_shown' | 'pending_setup' | 'blocked_no_consent' | 'error';
+  message: string;
+  createdAt: string;
 }
 
 export interface PiAuthenticatedUser {

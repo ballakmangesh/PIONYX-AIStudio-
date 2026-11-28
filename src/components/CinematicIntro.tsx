@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
   ArrowRight,
-  ChevronLeft,
-  ChevronRight,
-  FileText,
-  Music,
+  ChevronDown,
+  ChevronUp,
+  Headphones,
+  Mic,
+  MicOff,
   Pause,
   Play,
   RotateCcw,
@@ -14,8 +16,6 @@ import {
   Subtitles,
   Volume2,
   VolumeX,
-  X,
-  AlertCircle,
 } from 'lucide-react';
 import type {
   IntroLanguage,
@@ -23,14 +23,16 @@ import type {
   PiEnvironmentStatus,
 } from '../types/pionyx';
 import {
-  INTRO_FINAL_COPY,
-  INTRO_STORYBOARD_SCENES,
-  OPTIONAL_FINAL_VIDEO_URLS,
-} from '../data/introStoryboard';
+  CINEMA_FINALE_COPY,
+  INTRO_SFX_CUES,
+  INTRO_TOTAL_DURATION_SEC,
+  getActiveAct,
+  getActiveBeat,
+} from '../data/introTimeline';
 import { IntroAmbientAudio } from '../lib/introAudio';
+import { PionyxCinemaCanvas } from './PionyxCinemaCanvas';
 
-type IntroStage = 'logo' | 'video' | 'finale';
-type SubtitleMode = 'active' | 'both' | 'off';
+type SubtitleMode = 'both' | 'active' | 'off';
 
 interface CinematicIntroProps {
   language: IntroLanguage;
@@ -43,18 +45,13 @@ interface CinematicIntroProps {
   authError: string | null;
 }
 
-const EMBLEM_IMAGE = '/src/assets/images/pionyx_emblem_1795710788844.jpg';
-const LETTERS = ['P', 'I', 'O', 'N', 'Y', 'X'];
-const LOGO_STAGE_DURATION_MS = 4500;
+const TITLE_LETTERS = ['P', 'I', 'O', 'N', 'Y', 'X'];
 
-const AMBIENT_SPARKS = [
-  { id: 'sp-1', left: '14%', top: '26%', delay: 0.2, duration: 5.2 },
-  { id: 'sp-2', left: '82%', top: '22%', delay: 1.1, duration: 6.0 },
-  { id: 'sp-3', left: '24%', top: '72%', delay: 0.7, duration: 5.6 },
-  { id: 'sp-4', left: '76%', top: '68%', delay: 1.8, duration: 4.9 },
-  { id: 'sp-5', left: '50%', top: '16%', delay: 0.4, duration: 6.4 },
-  { id: 'sp-6', left: '62%', top: '80%', delay: 1.4, duration: 5.5 },
-];
+function formatTimecode(sec: number): string {
+  const clamped = Math.max(0, Math.min(INTRO_TOTAL_DURATION_SEC, Math.floor(sec)));
+  const s = clamped < 10 ? `0${clamped}` : String(clamped);
+  return `0:${s}`;
+}
 
 export function CinematicIntro({
   language,
@@ -66,27 +63,30 @@ export function CinematicIntro({
   authLoading,
   authError,
 }: CinematicIntroProps) {
-  const [stage, setStage] = useState<IntroStage>('logo');
-  const [sceneIndex, setSceneIndex] = useState(0);
+  const [timeSec, setTimeSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [musicMuted, setMusicMuted] = useState(false);
+  const [musicVolume, setMusicVolume] = useState(0.75);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-  const [musicEnabled, setMusicEnabled] = useState(true);
-  const [musicUnlocked, setMusicUnlocked] = useState(false);
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('both');
-  const [showScripts, setShowScripts] = useState(false);
-  const [emblemError, setEmblemError] = useState(false);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
-  const [sceneProgress, setSceneProgress] = useState(0);
-  const [voicesReady, setVoicesReady] = useState(0);
+  const [controlsCollapsed, setControlsCollapsed] = useState(false);
+  const [voicesVersion, setVoicesVersion] = useState(0);
 
-  const timerRef = useRef<number | null>(null);
-  const sceneStartRef = useRef<number>(Date.now());
+  // Shared mutable refs so the 3D WebGL canvas stays mounted with zero React teardown
+  const timeSecRef = useRef(0);
+  const isPlayingRef = useRef(true);
   const audioRef = useRef<IntroAmbientAudio | null>(null);
+  const firedSfxIdsRef = useRef<Set<string>>(new Set());
+  const spokenBeatKeyRef = useRef<string | null>(null);
+  const lastTickMsRef = useRef<number>(Date.now());
 
-  const currentScene = INTRO_STORYBOARD_SCENES[sceneIndex] || INTRO_STORYBOARD_SCENES[0];
-  const finalVideoUrl = OPTIONAL_FINAL_VIDEO_URLS[language];
-  const finalCopy = INTRO_FINAL_COPY[language];
   const isHi = language === 'hi';
+  const activeAct = getActiveAct(timeSec);
+  const activeBeat = getActiveBeat(timeSec);
+  const finaleCopy = CINEMA_FINALE_COPY[language];
+  const isFinale = timeSec >= 23.4;
+  const isLogoTitleVisible = timeSec >= 15.8 && timeSec < 23.4;
 
   const getAudioEngine = useCallback(() => {
     if (!audioRef.current) {
@@ -95,13 +95,16 @@ export function CinematicIntro({
     return audioRef.current;
   }, []);
 
-  const ensureMusicStarted = useCallback(async () => {
-    if (!musicEnabled) return;
-    const started = await getAudioEngine().start();
-    if (started) {
-      setMusicUnlocked(true);
+  const unlockAudio = useCallback(async () => {
+    const engine = getAudioEngine();
+    engine.setVolume(musicVolume);
+    engine.setMuted(musicMuted);
+    const ok = await engine.start();
+    if (ok) {
+      setAudioUnlocked(true);
     }
-  }, [getAudioEngine, musicEnabled]);
+    return ok;
+  }, [getAudioEngine, musicMuted, musicVolume]);
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -110,108 +113,103 @@ export function CinematicIntro({
     audioRef.current?.setVoiceDucking(false);
   }, []);
 
-  const pickPreferredVoice = useCallback(
-    (lang: IntroLanguage): SpeechSynthesisVoice | null => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-      const voices = window.speechSynthesis.getVoices();
-      if (!voices.length) return null;
+  const pickVoice = useCallback((lang: IntroLanguage): SpeechSynthesisVoice | null => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) return null;
 
-      if (lang === 'hi') {
-        return (
-          voices.find((v) => v.lang.toLowerCase() === 'hi-in') ||
-          voices.find((v) => v.lang.toLowerCase().startsWith('hi')) ||
-          null
-        );
-      }
-
+    if (lang === 'hi') {
       return (
-        voices.find(
-          (v) =>
-            v.lang.toLowerCase().startsWith('en') &&
-            (v.name.toLowerCase().includes('natural') ||
-              v.name.toLowerCase().includes('google') ||
-              v.name.toLowerCase().includes('samantha'))
-        ) ||
-        voices.find((v) => v.lang.toLowerCase() === 'en-in') ||
-        voices.find((v) => v.lang.toLowerCase() === 'en-us') ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+        voices.find((v) => v.lang.toLowerCase() === 'hi-in') ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('hi')) ||
         null
       );
-    },
-    []
-  );
+    }
 
-  const speakText = useCallback(
+    // Prefer deep, authoritative cinematic English voices when available
+    return (
+      voices.find(
+        (v) =>
+          v.lang.toLowerCase().startsWith('en') &&
+          /daniel|arthur|google uk english male|david|alex|natural|en-gb/i.test(v.name)
+      ) ||
+      voices.find((v) => v.lang.toLowerCase() === 'en-gb') ||
+      voices.find((v) => v.lang.toLowerCase() === 'en-us') ||
+      voices.find((v) => v.lang.toLowerCase() === 'en-in') ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+      null
+    );
+  }, []);
+
+  const speakNarration = useCallback(
     (text: string, lang: IntroLanguage) => {
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
       try {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = lang === 'hi' ? 'hi-IN' : 'en-US';
-        utterance.rate = lang === 'hi' ? 0.94 : 0.98;
-        utterance.pitch = 1.02;
+        // Slightly measured cadence & deeper pitch for movie-trailer narration feel
+        utterance.rate = lang === 'hi' ? 0.93 : 0.92;
+        utterance.pitch = lang === 'hi' ? 0.95 : 0.86;
         utterance.volume = 1.0;
 
-        const preferred = pickPreferredVoice(lang);
-        if (preferred) {
-          utterance.voice = preferred;
-        }
+        const chosen = pickVoice(lang);
+        if (chosen) utterance.voice = chosen;
 
-        utterance.onstart = () => {
-          audioRef.current?.setVoiceDucking(true);
-        };
-        utterance.onend = () => {
-          audioRef.current?.setVoiceDucking(false);
-        };
-        utterance.onerror = () => {
-          audioRef.current?.setVoiceDucking(false);
-        };
-
+        utterance.onstart = () => audioRef.current?.setVoiceDucking(true);
+        utterance.onend = () => audioRef.current?.setVoiceDucking(false);
+        utterance.onerror = () => audioRef.current?.setVoiceDucking(false);
         window.speechSynthesis.speak(utterance);
       } catch {
         audioRef.current?.setVoiceDucking(false);
       }
     },
-    [pickPreferredVoice]
+    [pickVoice]
   );
 
-  // Listen for browser speech synthesis voice availability
+  // Sync ref mirrors
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  // Listen for browser voice pack load
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const onVoicesChanged = () => setVoicesReady((c) => c + 1);
-    window.speechSynthesis.addEventListener?.('voiceschanged', onVoicesChanged);
+    const onVoices = () => setVoicesVersion((v) => v + 1);
+    window.speechSynthesis.addEventListener?.('voiceschanged', onVoices);
     return () => {
-      window.speechSynthesis.removeEventListener?.('voiceschanged', onVoicesChanged);
+      window.speechSynthesis.removeEventListener?.('voiceschanged', onVoices);
     };
   }, []);
 
-  // Attempt graceful music start on mount & auto-unlock on first pointer/key gesture
+  // Attempt graceful audio start on mount + auto-unlock on first user gesture
   useEffect(() => {
-    void ensureMusicStarted();
-    const unlock = () => {
-      void ensureMusicStarted();
+    void unlockAudio();
+    const onFirstGesture = () => {
+      void unlockAudio();
     };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    window.addEventListener('keydown', unlock, { once: true });
+    window.addEventListener('pointerdown', onFirstGesture, { once: true });
+    window.addEventListener('keydown', onFirstGesture, { once: true });
     return () => {
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
     };
-  }, [ensureMusicStarted]);
+  }, [unlockAudio]);
 
-  // Sync ambient music mute & pause state
+  // Sync live volume, mute, and pause/resume into orchestral audio engine
   useEffect(() => {
     const engine = audioRef.current;
     if (!engine) return;
-    engine.setMuted(!musicEnabled);
-    if (musicEnabled && isPlaying && !showScripts) {
+    engine.setVolume(musicVolume);
+    engine.setMuted(musicMuted);
+    if (isPlaying && !musicMuted) {
       engine.resume();
-    } else if (!isPlaying || showScripts) {
+    } else if (!isPlaying) {
       engine.pause();
     }
-  }, [musicEnabled, isPlaying, showScripts]);
+  }, [musicVolume, musicMuted, isPlaying]);
 
-  // Clean up speech & ambient audio on unmount
+  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopSpeech();
@@ -219,99 +217,88 @@ export function CinematicIntro({
     };
   }, [stopSpeech]);
 
-  // Stage 1: Opening 3D Logo auto-transition into Video Storyboard
+  // Master 30-second cinema clock + synchronized SFX cue dispatcher
   useEffect(() => {
-    if (stage !== 'logo') return;
-    const id = window.setTimeout(() => {
-      setSceneIndex(0);
-      setSceneProgress(0);
-      setStage('video');
-    }, LOGO_STAGE_DURATION_MS);
-    return () => window.clearTimeout(id);
-  }, [stage]);
+    if (!isPlaying) return;
+    lastTickMsRef.current = Date.now();
 
-  // Stage 2: Voice narration synced to current scene & language
-  useEffect(() => {
-    if (stage !== 'video' || !isPlaying || !voiceEnabled || finalVideoUrl || showScripts) {
-      stopSpeech();
-      return;
-    }
-    const narration = currentScene[language].narration;
-    speakText(narration, language);
-  }, [
-    stage,
-    sceneIndex,
-    isPlaying,
-    voiceEnabled,
-    language,
-    finalVideoUrl,
-    showScripts,
-    currentScene,
-    voicesReady,
-    speakText,
-    stopSpeech,
-  ]);
+    const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      const dt = Math.min(0.25, (now - lastTickMsRef.current) / 1000);
+      lastTickMsRef.current = now;
 
-  // Stage 2: Smooth progress timer & automatic scene advance
-  useEffect(() => {
-    if (stage !== 'video' || !isPlaying || finalVideoUrl || showScripts) {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      return;
-    }
+      const next = Math.min(INTRO_TOTAL_DURATION_SEC, timeSecRef.current + dt);
+      timeSecRef.current = next;
+      setTimeSec(next);
 
-    const durationMs = currentScene.durationSec * 1000;
-    sceneStartRef.current = Date.now() - (sceneProgress / 100) * durationMs;
-
-    timerRef.current = window.setInterval(() => {
-      const elapsed = Date.now() - sceneStartRef.current;
-      const pct = Math.min(100, (elapsed / durationMs) * 100);
-      setSceneProgress(pct);
-
-      if (elapsed >= durationMs) {
-        if (timerRef.current) window.clearInterval(timerRef.current);
-        if (sceneIndex < INTRO_STORYBOARD_SCENES.length - 1) {
-          setSceneIndex((prev) => prev + 1);
-          setSceneProgress(0);
-        } else {
-          stopSpeech();
-          setStage('finale');
+      // Fire any crossed synchronized SFX cue exactly once
+      for (const cue of INTRO_SFX_CUES) {
+        if (next >= cue.timeSec && !firedSfxIdsRef.current.has(cue.id)) {
+          firedSfxIdsRef.current.add(cue.id);
+          audioRef.current?.playSfx(cue.type);
         }
       }
-    }, 80);
 
-    return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-    };
-  }, [
-    stage,
-    isPlaying,
-    sceneIndex,
-    currentScene.durationSec,
-    finalVideoUrl,
-    showScripts,
-    stopSpeech,
-  ]);
+      if (next >= INTRO_TOTAL_DURATION_SEC) {
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+      }
+    }, 60);
 
-  const handleJumpScene = (nextIdx: number) => {
-    void ensureMusicStarted();
-    if (nextIdx < 0) return;
-    if (nextIdx >= INTRO_STORYBOARD_SCENES.length) {
-      stopSpeech();
-      setStage('finale');
+    return () => window.clearInterval(intervalId);
+  }, [isPlaying]);
+
+  // Synchronized English / Hindi voiceover per timeline beat
+  useEffect(() => {
+    if (!isPlaying || !voiceEnabled || !activeBeat) {
+      if (!isPlaying || !voiceEnabled) stopSpeech();
       return;
     }
-    setSceneIndex(nextIdx);
-    setSceneProgress(0);
+
+    const beatKey = `${activeBeat.id}:${language}`;
+    if (spokenBeatKeyRef.current === beatKey) return;
+    spokenBeatKeyRef.current = beatKey;
+    speakNarration(activeBeat[language].narration, language);
+  }, [activeBeat, isPlaying, voiceEnabled, language, voicesVersion, speakNarration, stopSpeech]);
+
+  const handleSeek = (nextSec: number) => {
+    const clamped = Math.max(0, Math.min(INTRO_TOTAL_DURATION_SEC, nextSec));
+    timeSecRef.current = clamped;
+    setTimeSec(clamped);
+    // Mark earlier SFX cues fired so scrubbing doesn't replay old cues all at once
+    const nextFired = new Set<string>();
+    for (const cue of INTRO_SFX_CUES) {
+      if (cue.timeSec <= clamped) nextFired.add(cue.id);
+    }
+    firedSfxIdsRef.current = nextFired;
+    spokenBeatKeyRef.current = null;
+    stopSpeech();
+    void unlockAudio();
   };
 
   const handleReplay = () => {
     stopSpeech();
-    void ensureMusicStarted();
-    setShowScripts(false);
-    setSceneIndex(0);
-    setSceneProgress(0);
+    firedSfxIdsRef.current = new Set();
+    spokenBeatKeyRef.current = null;
+    timeSecRef.current = 0;
+    setTimeSec(0);
     setIsPlaying(true);
-    setStage('logo');
+    isPlayingRef.current = true;
+    audioRef.current?.resetProgression();
+    void unlockAudio();
+  };
+
+  const handleTogglePlay = () => {
+    void unlockAudio();
+    if (timeSecRef.current >= INTRO_TOTAL_DURATION_SEC - 0.1) {
+      handleReplay();
+      return;
+    }
+    setIsPlaying((prev) => {
+      const next = !prev;
+      if (!next) stopSpeech();
+      return next;
+    });
   };
 
   const handleSkip = () => {
@@ -320,26 +307,36 @@ export function CinematicIntro({
     onComplete();
   };
 
-  const handleToggleVoice = () => {
-    void ensureMusicStarted();
-    const next = !voiceEnabled;
-    setVoiceEnabled(next);
-    if (!next) {
-      stopSpeech();
-    } else if (stage === 'video' && isPlaying && !finalVideoUrl) {
-      speakText(currentScene[language].narration, language);
-    }
+  const handleLanguageSwitch = (nextLang: IntroLanguage) => {
+    void unlockAudio();
+    spokenBeatKeyRef.current = null;
+    stopSpeech();
+    onChangeLanguage(nextLang);
   };
 
-  const handleToggleMusic = async () => {
-    if (!musicEnabled) {
-      setMusicEnabled(true);
-      const started = await getAudioEngine().start();
-      if (started) setMusicUnlocked(true);
-    } else {
-      setMusicEnabled(false);
-      audioRef.current?.setMuted(true);
-    }
+  const handleVolumeChange = (val: number) => {
+    void unlockAudio();
+    setMusicVolume(val);
+    if (val > 0 && musicMuted) setMusicMuted(false);
+    if (val === 0 && !musicMuted) setMusicMuted(true);
+  };
+
+  const handleToggleMute = () => {
+    void unlockAudio();
+    setMusicMuted((m) => !m);
+  };
+
+  const handleToggleVoice = () => {
+    void unlockAudio();
+    setVoiceEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        stopSpeech();
+      } else {
+        spokenBeatKeyRef.current = null;
+      }
+      return next;
+    });
   };
 
   const handleCycleSubtitles = () => {
@@ -348,49 +345,34 @@ export function CinematicIntro({
     );
   };
 
-  const subtitleButtonLabel =
-    subtitleMode === 'both'
-      ? 'EN + हिन्दी'
-      : subtitleMode === 'active'
-        ? isHi
-          ? 'हिन्दी CC'
-          : 'EN CC'
-        : isHi
-          ? 'CC बंद'
-          : 'CC Off';
+  const progressPct = (timeSec / INTRO_TOTAL_DURATION_SEC) * 100;
 
   return (
-    <div className="relative min-h-[100dvh] w-full overflow-hidden bg-[#06040B] text-[#F4F1FA] flex flex-col justify-between">
-      {/* Ambient Pi-Gold + Deep Violet Atmospheric Lighting & Subtle Floating Sparks */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        <motion.div
-          animate={{ opacity: [0.35, 0.62, 0.35], scale: [0.95, 1.07, 0.95] }}
-          transition={{ duration: 7.5, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -top-32 left-1/2 -translate-x-1/2 w-[540px] sm:w-[820px] h-[540px] sm:h-[820px] rounded-full bg-[radial-gradient(circle,rgba(232,177,67,0.25)_0%,rgba(124,58,237,0.18)_44%,transparent_72%)] blur-2xl"
-        />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_100%,rgba(124,58,237,0.16),transparent_55%)]" />
-        {AMBIENT_SPARKS.map((sp) => (
-          <motion.span
-            key={sp.id}
-            style={{ left: sp.left, top: sp.top }}
-            animate={{ opacity: [0.08, 0.55, 0.08], y: [0, -18, 0], scale: [0.85, 1.25, 0.85] }}
-            transition={{
-              duration: sp.duration,
-              delay: sp.delay,
-              repeat: Infinity,
-              ease: 'easeInOut',
-            }}
-            className="absolute h-1.5 w-1.5 rounded-full bg-[#F6CA65]"
-          />
-        ))}
-      </div>
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#030108] text-[#F4F1FA] select-none">
+      {/* Real-Time Three.js 3D WebGL Cinema Stage (100% Unobstructed Full-Bleed) */}
+      <PionyxCinemaCanvas timeSecRef={timeSecRef} isPlayingRef={isPlayingRef} />
 
-      {/* Top Controls: Language Switcher (EN / हिन्दी) + Music Quick Toggle + Skip */}
-      <header className="relative z-20 w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 sm:pt-6 flex items-center justify-between gap-2">
+      {/* Subtle Cinematic Vignette & Top/Bottom Readability Scrims */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_48%,rgba(3,1,8,0.72)_100%)]"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#030108]/85 to-transparent"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-[#030108]/95 via-[#030108]/60 to-transparent"
+      />
+
+      {/* Minimal Top Cinema Bar (No backdrop-filter over WebGL) */}
+      <header className="relative z-20 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-3.5 sm:pt-5 flex items-center justify-between gap-2">
+        {/* Language Switcher: English / हिन्दी */}
         <div
           role="group"
-          aria-label="Intro language selection"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[#141020]/90 border border-white/12 backdrop-blur-md"
+          aria-label="Voice and subtitle language"
+          className="flex items-center gap-1 p-1 rounded-xl bg-[#0D0819]/92 border border-white/12"
         >
           {(
             [
@@ -401,11 +383,8 @@ export function CinematicIntro({
             <button
               key={opt.id}
               type="button"
-              onClick={() => {
-                void ensureMusicStarted();
-                onChangeLanguage(opt.id);
-              }}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              onClick={() => handleLanguageSwitch(opt.id)}
+              className={`min-h-[38px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 language === opt.id
                   ? 'bg-[#7C3AED] text-white'
                   : 'text-[#B8AFCE] hover:text-white'
@@ -416,499 +395,145 @@ export function CinematicIntro({
           ))}
         </div>
 
+        {/* Center subtle chapter label on sm+ screens */}
+        {activeBeat && !isFinale && (
+          <p className="hidden md:block text-[11px] font-mono tracking-[0.2em] text-[#F6CA65]/90 uppercase">
+            {activeBeat[language].chapter}
+          </p>
+        )}
+
+        {/* Top-right: Replay & Skip Intro */}
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void handleToggleMusic()}
-            aria-label={musicEnabled ? 'Mute background music' : 'Play background music'}
-            className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              musicEnabled && musicUnlocked
-                ? 'border-[#E8B143]/45 bg-[#241C14]/90 text-[#F6CA65]'
-                : 'border-white/12 bg-[#141020]/85 text-[#C7BFE0] hover:text-white'
-            }`}
+            onClick={handleReplay}
+            aria-label="Replay intro from start"
+            className="min-h-[44px] min-w-[44px] sm:px-3.5 rounded-xl border border-white/12 bg-[#0D0819]/92 hover:bg-[#19112B] text-xs font-medium text-[#D8D2E9] hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Music className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">
-              {musicEnabled
-                ? isHi
-                  ? 'संगीत चालू'
-                  : 'Music On'
-                : isHi
-                  ? 'संगीत बंद'
-                  : 'Music Off'}
-            </span>
+            <RotateCcw className="h-4 w-4 text-[#C4B5FD]" aria-hidden="true" />
+            <span className="hidden sm:inline">{isHi ? 'फिर देखें' : 'Replay'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleSkip}
-            className="min-h-[44px] px-3.5 sm:px-4 py-2 rounded-xl border border-white/15 bg-[#141020]/85 hover:bg-[#1E1730] text-xs sm:text-sm font-medium text-[#F4F1FA] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] px-3.5 sm:px-4 rounded-xl border border-[#E8B143]/35 bg-[#120C21]/95 hover:bg-[#1E1533] text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
           >
-            <span>{isHi ? 'छोड़ें' : 'Skip Intro'}</span>
+            <span>{isHi ? 'इंट्रो छोड़ें' : 'Skip Intro'}</span>
             <SkipForward className="h-3.5 w-3.5 text-[#F6CA65]" aria-hidden="true" />
           </button>
         </div>
       </header>
 
-      {/* Main 3-Act Stage Area */}
-      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-5 flex flex-col items-center justify-center">
-        <AnimatePresence mode="wait">
-          {/* ACT 1: OPENING 3D-STYLE ANIMATED LOGO SEQUENCE */}
-          {stage === 'logo' && (
-            <motion.section
-              key="stage-logo"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0, scale: 1.04 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full flex flex-col items-center justify-center text-center py-8"
-            >
-              {/* Rotating Pi-Gold & Violet Orbital Halos + Emblem */}
-              <div className="relative flex items-center justify-center mb-8">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.65, rotate: -40 }}
-                  animate={{ opacity: 1, scale: 1.04, rotate: 320 }}
-                  transition={{ duration: 4.4, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute h-36 w-36 sm:h-44 sm:w-44 rounded-full border border-[#E8B143]/45"
-                />
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.75, rotate: 20 }}
-                  animate={{ opacity: 0.75, scale: 1.2, rotate: -180 }}
-                  transition={{ duration: 4.4, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute h-36 w-36 sm:h-44 sm:w-44 rounded-full border border-dashed border-[#7C3AED]/50"
-                />
+      {/* Non-intrusive Tap-to-Enable-Sound trigger if mobile browser blocked initial autoplay */}
+      {!audioUnlocked && !musicMuted && timeSec < 23.4 && (
+        <div className="relative z-20 flex justify-center mt-2 px-4">
+          <button
+            type="button"
+            onClick={() => void unlockAudio()}
+            className="min-h-[40px] px-4 py-1.5 rounded-xl border border-[#E8B143]/45 bg-[#161026]/95 text-xs font-medium text-[#F6CA65] inline-flex items-center gap-2 cursor-pointer"
+          >
+            <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {isHi
+                ? 'सिनेमैटिक संगीत और वॉइसओवर चालू करने के लिए टैप करें'
+                : 'Tap to enable orchestral soundtrack & voiceover'}
+            </span>
+          </button>
+        </div>
+      )}
 
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.52, rotateY: -55 }}
-                  animate={{ opacity: 1, scale: 1, rotateY: 0 }}
-                  transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ perspective: 900 }}
-                  className="relative h-24 w-24 sm:h-28 sm:w-28 rounded-3xl overflow-hidden border border-[#E8B143]/50 bg-[#141020] shadow-[0_0_65px_rgba(232,177,67,0.34)] flex items-center justify-center"
+      {/* ACT III HERO METALLIC TITLE REVEAL (15.8s -> 23.4s) */}
+      <AnimatePresence>
+        {isLogoTitleVisible && (
+          <motion.div
+            key="act-logo-title"
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1] }}
+            className="pointer-events-none fixed inset-x-0 bottom-[228px] sm:bottom-[215px] z-10 flex flex-col items-center text-center px-4"
+          >
+            <div
+              className="flex items-center justify-center gap-2 sm:gap-3.5"
+              aria-label="PIONYX"
+            >
+              {TITLE_LETTERS.map((letter, idx) => (
+                <motion.span
+                  key={letter}
+                  initial={{ opacity: 0, y: 20, scale: 0.88 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={{
+                    duration: 0.6,
+                    delay: idx * 0.08,
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  className="font-display text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-[0.14em] bg-gradient-to-b from-[#FFF8DC] via-[#F6CA65] to-[#B77718] bg-clip-text text-transparent drop-shadow-[0_8px_28px_rgba(232,177,67,0.42)]"
                 >
-                  {!emblemError ? (
-                    <img
-                      src={EMBLEM_IMAGE}
-                      alt="PIONYX 3D emblem"
-                      referrerPolicy="no-referrer"
-                      onError={() => setEmblemError(true)}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <span className="font-mono text-4xl font-bold text-[#F6CA65]">π</span>
-                  )}
-                </motion.div>
-              </div>
-
-              {/* 3D-Style Metallic Pi-Gold Letter Reveal */}
-              <div
-                style={{ perspective: 1000 }}
-                className="flex items-center justify-center gap-1.5 sm:gap-3 mb-4"
-                aria-label="PIONYX"
-              >
-                {LETTERS.map((letter, idx) => (
-                  <motion.span
-                    key={letter}
-                    initial={{ opacity: 0, y: 28, rotateX: -72, scale: 0.85 }}
-                    animate={{ opacity: 1, y: 0, rotateX: 0, scale: 1 }}
-                    transition={{
-                      duration: 0.7,
-                      delay: 0.3 + idx * 0.09,
-                      ease: [0.16, 1, 0.3, 1],
-                    }}
-                    className="font-display text-5xl sm:text-7xl lg:text-8xl font-extrabold tracking-tight bg-gradient-to-b from-[#FFF2CC] via-[#F6CA65] to-[#C88820] bg-clip-text text-transparent drop-shadow-[0_10px_28px_rgba(232,177,67,0.34)]"
-                  >
-                    {letter}
-                  </motion.span>
-                ))}
-              </div>
-
-              {/* Golden Light Rule */}
-              <motion.div
-                initial={{ scaleX: 0, opacity: 0 }}
-                animate={{ scaleX: 1, opacity: 1 }}
-                transition={{ duration: 0.8, delay: 1.0, ease: [0.16, 1, 0.3, 1] }}
-                className="h-[1px] w-48 sm:w-64 bg-gradient-to-r from-transparent via-[#E8B143] to-transparent mb-4"
-              />
-
-              {/* Bilingual Subtitle */}
-              <motion.p
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.7, delay: 1.2, ease: [0.16, 1, 0.3, 1] }}
-                className="font-display text-sm sm:text-lg font-semibold tracking-[0.22em] text-[#E5E0F5]"
-              >
-                SMART PIONEER EXCHANGE
-              </motion.p>
-
-              <motion.p
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.6, delay: 1.45 }}
-                className="text-xs sm:text-sm text-[#F6CA65] mt-2"
-              >
-                {isHi
-                  ? 'स्मार्ट पायनियर एक्सचेंज · संगीत, वॉइसओवर व सबटाइटल के साथ'
-                  : 'Every Need · Every Offer · Official Pi (π) Exchange'}
-              </motion.p>
-
-              <motion.button
-                type="button"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 1.7, duration: 0.5 }}
-                onClick={() => {
-                  void ensureMusicStarted();
-                  setSceneIndex(0);
-                  setSceneProgress(0);
-                  setStage('video');
-                }}
-                className="mt-8 min-h-[48px] px-6 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-2 shadow-lg shadow-[#7C3AED]/25 cursor-pointer"
-              >
-                <Play className="h-4 w-4 text-[#F6CA65]" aria-hidden="true" />
-                <span>
-                  {isHi ? 'साउंड के साथ परिचय वीडियो चलाएँ' : 'Play Intro Video with Sound'}
-                </span>
-              </motion.button>
-            </motion.section>
-          )}
-
-          {/* ACT 2: FULL INTRODUCTION VIDEO / CINEMATIC STORYBOARD PLAYER */}
-          {stage === 'video' && (
-            <motion.section
-              key="stage-video"
-              initial={{ opacity: 0, y: 14 }}
+                  {letter}
+                </motion.span>
+              ))}
+            </div>
+            <motion.div
+              initial={{ scaleX: 0, opacity: 0 }}
+              animate={{ scaleX: 1, opacity: 1 }}
+              transition={{ duration: 0.7, delay: 0.45 }}
+              className="h-[1px] w-44 sm:w-64 bg-gradient-to-r from-transparent via-[#F6CA65] to-transparent my-2.5"
+            />
+            <motion.p
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-4xl space-y-3.5"
+              transition={{ duration: 0.6, delay: 0.6 }}
+              className="font-display text-xs sm:text-sm font-semibold tracking-[0.28em] text-[#DDD6FE]"
             >
-              {/* Cinematic 16:9 / 4:3 Mobile Viewport */}
-              <div className="relative w-full aspect-[4/3] sm:aspect-video rounded-2xl sm:rounded-3xl overflow-hidden border border-white/15 bg-[#110D1B] shadow-2xl">
-                {finalVideoUrl ? (
-                  <video
-                    key={finalVideoUrl}
-                    src={finalVideoUrl}
-                    autoPlay
-                    playsInline
-                    controls
-                    muted={!voiceEnabled}
-                    onEnded={() => setStage('finale')}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <>
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={currentScene.id}
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.65 }}
-                        className="absolute inset-0"
-                      >
-                        {!failedImages[currentScene.id] ? (
-                          <motion.img
-                            src={currentScene.image}
-                            alt={currentScene.alt}
-                            referrerPolicy="no-referrer"
-                            onError={() =>
-                              setFailedImages((prev) => ({ ...prev, [currentScene.id]: true }))
-                            }
-                            initial={{
-                              scale: currentScene.cameraMotion.fromScale,
-                              x: currentScene.cameraMotion.fromX,
-                            }}
-                            animate={{
-                              scale: isPlaying
-                                ? currentScene.cameraMotion.toScale
-                                : currentScene.cameraMotion.fromScale,
-                              x: isPlaying
-                                ? currentScene.cameraMotion.toX
-                                : currentScene.cameraMotion.fromX,
-                            }}
-                            transition={{
-                              duration: currentScene.durationSec,
-                              ease: 'linear',
-                            }}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="h-full w-full bg-[radial-gradient(circle_at_50%_40%,rgba(232,177,67,0.22),rgba(17,13,27,1))]" />
-                        )}
+              SMART PIONEER EXCHANGE
+            </motion.p>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-                        {/* Subtle cinematic golden light sweep (compositor-only transform) */}
-                        <motion.div
-                          initial={{ x: '-110%', opacity: 0 }}
-                          animate={{ x: '130%', opacity: [0, 0.22, 0] }}
-                          transition={{
-                            duration: 3.2,
-                            ease: 'easeInOut',
-                          }}
-                          className="pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-[#F6CA65]/25 to-transparent skew-x-[-18deg]"
-                        />
-                      </motion.div>
-                    </AnimatePresence>
+      {/* ACT IV GRAND FINALE LOCKUP (23.4s -> 30.0s & Hold) */}
+      <AnimatePresence>
+        {isFinale && (
+          <motion.section
+            key="act-finale-lockup"
+            initial={{ opacity: 0, y: 22 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.85, ease: [0.16, 1, 0.3, 1] }}
+            className={`fixed inset-x-0 z-20 flex flex-col items-center text-center px-4 sm:px-6 transition-all ${
+              controlsCollapsed ? 'bottom-16 sm:bottom-20' : 'bottom-[124px] sm:bottom-[132px]'
+            }`}
+          >
+            <div className="w-full max-w-3xl space-y-2 sm:space-y-3">
+              <p className="font-display text-xs sm:text-lg font-extrabold tracking-[0.16em] bg-gradient-to-b from-[#FFF8DC] via-[#F6CA65] to-[#C88820] bg-clip-text text-transparent">
+                {finaleCopy.brandLine}
+              </p>
 
-                    {/* Measured cinematic contrast scrim for accessible EN/HI subtitles */}
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#06040B]/95 via-[#06040B]/30 to-[#06040B]/60" />
+              <div className="mx-auto h-[1px] w-36 sm:w-52 bg-gradient-to-r from-transparent via-[#E8B143]/80 to-transparent" />
 
-                    {/* Top scene header overlay */}
-                    <div className="absolute top-3 left-4 right-4 sm:top-5 sm:left-6 sm:right-6 flex items-center justify-between gap-3 text-xs">
-                      <div className="flex items-center gap-2 text-[#F6CA65] font-medium min-w-0">
-                        <span className="font-mono tabular-nums shrink-0">
-                          {currentScene.sceneNumber} / 0{INTRO_STORYBOARD_SCENES.length}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-white font-display font-semibold truncate">
-                          {currentScene[language].chapter}
-                        </span>
-                      </div>
-
-                      {/* Subtle live audio visualizer bars when music or voice is playing */}
-                      {(musicEnabled || voiceEnabled) && isPlaying && (
-                        <div
-                          aria-hidden="true"
-                          className="hidden sm:flex items-end gap-0.5 h-3.5 shrink-0"
-                        >
-                          {[0, 1, 2, 3].map((bar) => (
-                            <motion.span
-                              key={bar}
-                              animate={{ scaleY: [0.3, 1, 0.45, 0.9, 0.3] }}
-                              transition={{
-                                duration: 0.9 + bar * 0.15,
-                                repeat: Infinity,
-                                ease: 'easeInOut',
-                              }}
-                              className="w-0.5 h-full origin-bottom rounded-full bg-[#F6CA65]"
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Bottom Synchronized English / Hindi Subtitle Bar */}
-                    {subtitleMode !== 'off' && (
-                      <div className="absolute bottom-3 left-3 right-3 sm:bottom-5 sm:left-6 sm:right-6">
-                        <motion.div
-                          key={`${currentScene.id}-${language}-${subtitleMode}`}
-                          initial={{ opacity: 0, y: 10 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.35 }}
-                          className="rounded-xl bg-[#06040B]/75 backdrop-blur-sm border border-white/10 px-3.5 py-2.5 sm:px-5 sm:py-3.5 max-w-3xl space-y-1.5"
-                        >
-                          <p className="text-sm sm:text-lg font-medium text-white leading-snug">
-                            {currentScene[language].subtitle}
-                          </p>
-                          {subtitleMode === 'both' && (
-                            <p className="text-xs sm:text-sm text-[#F6CA65]/95 leading-snug">
-                              {language === 'en'
-                                ? currentScene.hi.subtitle
-                                : currentScene.en.subtitle}
-                            </p>
-                          )}
-                        </motion.div>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* Segmented Scene Progress Scrubber */}
-              {!finalVideoUrl && (
-                <div className="grid grid-cols-6 gap-1.5" role="tablist" aria-label="Intro scenes">
-                  {INTRO_STORYBOARD_SCENES.map((scene, idx) => {
-                    const fillPct =
-                      idx < sceneIndex ? 100 : idx === sceneIndex ? sceneProgress : 0;
-                    return (
-                      <button
-                        key={scene.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={idx === sceneIndex}
-                        aria-label={`Scene ${scene.sceneNumber}: ${scene[language].chapter}`}
-                        onClick={() => handleJumpScene(idx)}
-                        className="group py-2 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#A78BFA]"
-                      >
-                        <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
-                          <div
-                            className="h-full bg-[#E8B143] transition-[width] duration-75"
-                            style={{ width: `${fillPct}%` }}
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Player Transport, Voice-Over, Music & Subtitles Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleJumpScene(sceneIndex - 1)}
-                    disabled={sceneIndex === 0}
-                    aria-label="Previous scene"
-                    className="min-h-[44px] min-w-[44px] rounded-xl border border-white/12 bg-[#141020] hover:bg-[#1E1730] disabled:opacity-40 flex items-center justify-center text-white transition-colors cursor-pointer"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void ensureMusicStarted();
-                      setIsPlaying((p) => !p);
-                    }}
-                    aria-label={isPlaying ? 'Pause intro' : 'Play intro'}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {isPlaying ? (
-                      <>
-                        <Pause className="h-4 w-4" aria-hidden="true" />
-                        <span>{isHi ? 'रोकें' : 'Pause'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="h-4 w-4" aria-hidden="true" />
-                        <span>{isHi ? 'चलाएँ' : 'Play'}</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleJumpScene(sceneIndex + 1)}
-                    aria-label="Next scene"
-                    className="min-h-[44px] min-w-[44px] rounded-xl border border-white/12 bg-[#141020] hover:bg-[#1E1730] flex items-center justify-center text-white transition-colors cursor-pointer"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleVoice}
-                    className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      voiceEnabled
-                        ? 'border-[#E8B143]/50 bg-[#261D3D] text-[#F6CA65]'
-                        : 'border-white/12 bg-[#141020] text-[#C7BFE0] hover:text-white'
-                    }`}
-                  >
-                    {voiceEnabled ? (
-                      <Volume2 className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <VolumeX className="h-4 w-4" aria-hidden="true" />
-                    )}
-                    <span className="whitespace-nowrap">
-                      {voiceEnabled
-                        ? isHi
-                          ? 'आवाज़ चालू'
-                          : 'Voice'
-                        : isHi
-                          ? 'आवाज़ बंद'
-                          : 'Voice Off'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleCycleSubtitles}
-                    aria-label="Switch subtitle mode"
-                    className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      subtitleMode !== 'off'
-                        ? 'border-[#7C3AED]/50 bg-[#1B152B] text-[#E5E0F5]'
-                        : 'border-white/12 bg-[#141020] text-[#9E94BA] hover:text-white'
-                    }`}
-                  >
-                    <Subtitles className="h-4 w-4 text-[#C4B5FD]" aria-hidden="true" />
-                    <span className="whitespace-nowrap">{subtitleButtonLabel}</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2 ml-auto">
-                  <button
-                    type="button"
-                    onClick={() => setShowScripts(true)}
-                    className="min-h-[44px] px-3 rounded-xl border border-white/12 bg-[#141020] hover:bg-[#1E1730] text-xs font-medium text-[#D8D2E9] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    <FileText className="h-3.5 w-3.5 text-[#E8B143]" aria-hidden="true" />
-                    <span className="hidden sm:inline">
-                      {isHi ? 'स्क्रिप्ट देखें' : 'Scripts'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopSpeech();
-                      setStage('finale');
-                    }}
-                    className="min-h-[44px] px-4 rounded-xl border border-[#E8B143]/40 bg-[#1B152B] hover:bg-[#261D3D] text-xs font-semibold text-[#F6CA65] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    <span>{isHi ? 'आगे बढ़ें' : 'Continue'}</span>
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </motion.section>
-          )}
-
-          {/* ACT 3: CINEMATIC FINAL SCREEN */}
-          {stage === 'finale' && (
-            <motion.section
-              key="stage-finale"
-              initial={{ opacity: 0, y: 18 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-3xl text-center flex flex-col items-center py-6 sm:py-10"
-            >
-              <div className="h-20 w-20 rounded-2xl overflow-hidden border border-[#E8B143]/40 bg-[#141020] shadow-[0_0_50px_rgba(232,177,67,0.25)] mb-6 flex items-center justify-center">
-                {!emblemError ? (
-                  <img
-                    src={EMBLEM_IMAGE}
-                    alt="PIONYX emblem"
-                    referrerPolicy="no-referrer"
-                    onError={() => setEmblemError(true)}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <span className="font-mono text-3xl font-bold text-[#F6CA65]">π</span>
-                )}
-              </div>
-
-              <h1 className="font-display text-4xl sm:text-6xl font-extrabold tracking-tight bg-gradient-to-b from-[#FFF2CC] via-[#F6CA65] to-[#CE8E24] bg-clip-text text-transparent">
-                {finalCopy.brand}
+              <h1 className="font-display text-xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white leading-tight drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)]">
+                {finaleCopy.headline}
               </h1>
 
-              <p className="font-display text-sm sm:text-base font-semibold tracking-[0.22em] text-[#C4B5FD] mt-2">
-                {finalCopy.subtitle}
+              <p className="font-display text-xs sm:text-base font-semibold tracking-[0.13em] text-[#F6CA65]">
+                {finaleCopy.subheadline}
               </p>
 
-              <div className="h-[1px] w-40 bg-gradient-to-r from-transparent via-[#E8B143]/70 to-transparent my-6" />
-
-              <p className="font-display text-xl sm:text-3xl font-bold text-white leading-tight max-w-2xl">
-                {finalCopy.headline}
-              </p>
-
-              <p className="font-display text-sm sm:text-lg font-medium text-[#E8B143] tracking-wide mt-3">
-                {finalCopy.subheadline}
-              </p>
-
-              {finalCopy.localizedTagline && (
-                <p className="text-sm sm:text-base text-[#D8D2E9] mt-3">
-                  {finalCopy.localizedTagline}
+              {finaleCopy.localizedLine && (
+                <p className="text-xs sm:text-sm text-[#DDD6FE] pt-0.5">
+                  {finaleCopy.localizedLine}
                 </p>
               )}
 
-              {/* Primary Actions */}
-              <div className="mt-8 w-full max-w-md flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+              {/* Thumb-Zone Primary Finale Actions */}
+              <div className="pt-2.5 w-full max-w-md mx-auto flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={handleSkip}
-                  className="flex-1 min-h-[48px] px-7 py-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.98] text-white font-semibold text-base transition-all inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                  className="flex-1 min-h-[46px] px-5 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.98] text-white font-semibold text-sm sm:text-base inline-flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/30 transition-all whitespace-nowrap cursor-pointer"
                 >
-                  <span>{finalCopy.ctaStart}</span>
+                  <span>{finaleCopy.ctaEnter}</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
 
@@ -916,7 +541,7 @@ export function CinematicIntro({
                   <button
                     type="button"
                     onClick={handleSkip}
-                    className="min-h-[48px] px-5 py-3.5 rounded-xl border border-[#E8B143]/40 bg-[#1B152B] text-[#F6CA65] font-medium text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                    className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E8B143]/45 bg-[#161026]/95 text-[#F6CA65] font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
                   >
                     <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                     <span>@{piUser.username}</span>
@@ -926,10 +551,10 @@ export function CinematicIntro({
                     type="button"
                     onClick={onConnectPi}
                     disabled={authLoading}
-                    className="min-h-[48px] px-5 py-3.5 rounded-xl border border-white/15 bg-[#141020] hover:bg-[#1E1730] text-white font-medium text-sm transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                    className="min-h-[46px] px-4 py-2.5 rounded-xl border border-white/15 bg-[#110B20]/95 hover:bg-[#1B1330] text-white font-medium text-xs sm:text-sm inline-flex items-center justify-center gap-2 disabled:opacity-60 whitespace-nowrap transition-colors cursor-pointer"
                   >
                     <ShieldCheck className="h-4 w-4 text-[#F6CA65]" aria-hidden="true" />
-                    <span>{authLoading ? 'Connecting Pi SDK…' : finalCopy.ctaConnectPi}</span>
+                    <span>{authLoading ? 'Connecting Pi SDK…' : finaleCopy.ctaConnectPi}</span>
                   </button>
                 )}
               </div>
@@ -937,109 +562,221 @@ export function CinematicIntro({
               {authError && (
                 <div
                   role="alert"
-                  className="mt-4 max-w-md rounded-xl border border-amber-400/25 bg-[#1B152B] px-4 py-3 text-left text-xs text-amber-200 flex items-start gap-2.5"
+                  className="mt-2 max-w-md mx-auto rounded-xl border border-amber-400/30 bg-[#1A1228]/95 px-3.5 py-2 text-left text-xs text-amber-200 flex items-start gap-2"
                 >
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#E8B143]" aria-hidden="true" />
                   <span>{authError}</span>
                 </div>
               )}
 
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-5 text-xs text-[#A89FC2]">
-                <button
-                  type="button"
-                  onClick={handleReplay}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 hover:text-white transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{finalCopy.ctaReplay}</span>
-                </button>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => setShowScripts(true)}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 hover:text-white transition-colors cursor-pointer"
-                >
-                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {isHi ? 'स्टोरीबोर्ड व स्क्रिप्ट देखें' : 'View Storyboard & HI/EN Scripts'}
-                  </span>
-                </button>
-                <span aria-hidden="true">·</span>
-                <span>{piEnv.network}</span>
-              </div>
-            </motion.section>
-          )}
-        </AnimatePresence>
-      </main>
+              <p className="text-[11px] text-[#9E94BA] pt-0.5">
+                {piEnv.network} · Pi (π) Only · Official Pi SDK v2.0
+              </p>
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
 
-      {/* Quiet bottom stage note */}
-      <footer className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 pb-5 text-center text-xs text-[#8E84A9]">
-        <span>PIONYX · Smart Pioneer Exchange · {piEnv.network} · Pi (π) Only</span>
-      </footer>
-
-      {/* Storyboard & Bilingual Scripts Production Modal */}
-      {showScripts && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="storyboard-modal-title"
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm sm:p-4"
-        >
-          <div className="absolute inset-0" onClick={() => setShowScripts(false)} aria-hidden="true" />
-          <div className="relative z-10 w-full sm:max-w-3xl max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-white/12 bg-[#141020] text-[#F4F1FA]">
-            <div className="sticky top-0 z-10 px-5 sm:px-6 py-4 bg-[#141020]/95 backdrop-blur-md border-b border-white/[0.08] flex items-center justify-between gap-4">
-              <div>
-                <h2 id="storyboard-modal-title" className="font-display text-lg font-bold text-white">
-                  PIONYX Intro Storyboard & Bilingual Scripts (EN / हिन्दी)
-                </h2>
-                <p className="text-xs text-[#A89FC2] mt-0.5">
-                  Includes synthesized cinematic ambient music, English/Hindi voice-over with auto-ducking, and synchronized bilingual subtitles.
+      {/* SYNCHRONIZED BILINGUAL SUBTITLE OVERLAY (Acts I -> III) */}
+      <AnimatePresence mode="wait">
+        {activeBeat && !isFinale && subtitleMode !== 'off' && (
+          <motion.div
+            key={`${activeBeat.id}-${language}-${subtitleMode}`}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.35 }}
+            className={`pointer-events-none fixed inset-x-0 z-20 flex justify-center px-4 transition-all ${
+              controlsCollapsed ? 'bottom-16' : 'bottom-[124px] sm:bottom-[132px]'
+            }`}
+          >
+            <div className="max-w-2xl rounded-xl bg-[#070410]/90 border border-white/10 px-4 py-2 text-center space-y-1">
+              <p className="text-xs sm:text-base font-medium text-white leading-snug">
+                {activeBeat[language].subtitle}
+              </p>
+              {subtitleMode === 'both' && (
+                <p className="text-[11px] sm:text-xs text-[#F6CA65] leading-snug">
+                  {language === 'en' ? activeBeat.hi.subtitle : activeBeat.en.subtitle}
                 </p>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* UNIFIED COLLAPSIBLE BOTTOM CINEMA CONTROL DOCK (Single-Row Compact on Mobile) */}
+      <div className="fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-30 w-[94vw] max-w-[820px] flex flex-col items-center">
+        {controlsCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setControlsCollapsed(false)}
+            aria-expanded={false}
+            aria-label="Show cinema controls"
+            className="min-h-[38px] px-4 py-1.5 rounded-xl border border-white/15 bg-[#0D0819]/95 hover:bg-[#19112B] text-xs font-medium text-[#D8D2E9] hover:text-white inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+          >
+            <ChevronUp className="h-4 w-4 text-[#F6CA65]" aria-hidden="true" />
+            <span>{isHi ? 'कंट्रोल दिखाएँ' : 'Show Controls'}</span>
+          </button>
+        ) : (
+          <div className="w-full rounded-2xl border border-white/12 bg-[#0D0819]/95 px-3 sm:px-4 py-2.5 shadow-2xl space-y-2">
+            {/* Interactive 30-Second Scrubber + Timecode + Inline Collapse Button */}
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] text-[#F6CA65] tabular-nums w-8 shrink-0">
+                {formatTimecode(timeSec)}
+              </span>
+
+              <div className="relative flex-1 flex items-center">
+                <input
+                  type="range"
+                  min={0}
+                  max={INTRO_TOTAL_DURATION_SEC}
+                  step={0.1}
+                  value={timeSec}
+                  aria-label="Intro timeline scrubber"
+                  onChange={(e) => handleSeek(Number(e.target.value))}
+                  className="w-full h-1.5 accent-[#E8B143] bg-white/15 rounded-full cursor-pointer"
+                />
+                {/* Subtle progress highlight */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-gradient-to-r from-[#7C3AED] to-[#F6CA65]"
+                  style={{ width: `${progressPct}%` }}
+                />
               </div>
+
+              <span className="font-mono text-[11px] text-[#9E94BA] tabular-nums w-8 text-right shrink-0">
+                0:{INTRO_TOTAL_DURATION_SEC}
+              </span>
+
               <button
                 type="button"
-                onClick={() => setShowScripts(false)}
-                aria-label="Close storyboard viewer"
-                className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-[#A89FC2] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                onClick={() => setControlsCollapsed(true)}
+                aria-expanded={true}
+                aria-label="Hide cinema controls"
+                title={isHi ? 'सिनेमा व्यू' : 'Hide Controls'}
+                className="h-7 w-7 rounded-lg border border-white/10 bg-[#161028] hover:bg-[#23193E] text-[#C7BFE0] hover:text-white inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
               >
-                <X className="h-5 w-5" />
+                <ChevronDown className="h-3.5 w-3.5 text-[#F6CA65]" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="p-5 sm:p-6 divide-y divide-white/[0.08]">
-              {INTRO_STORYBOARD_SCENES.map((scene) => (
-                <div key={scene.id} className="py-5 first:pt-0 last:pb-0 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-display text-sm font-bold text-[#F6CA65]">
-                      Scene {scene.sceneNumber} · {scene.en.chapter}
-                    </span>
-                    <span className="font-mono text-[#9E94BA] tabular-nums">
-                      {scene.durationSec}s
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#A89FC2]">
-                    <strong className="text-[#E5E0F5]">Visual Direction:</strong> {scene.visualDirection}
-                  </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                    <div className="space-y-1">
-                      <p className="text-[11px] font-semibold text-[#C4B5FD]">
-                        English Voiceover & Subtitle
-                      </p>
-                      <p className="text-xs text-white leading-relaxed">{scene.en.narration}</p>
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-[11px] font-semibold text-[#E8B143]">
-                        हिन्दी वॉइसओवर व सबटाइटल
-                      </p>
-                      <p className="text-xs text-white leading-relaxed">{scene.hi.narration}</p>
-                    </div>
-                  </div>
+            {/* Single-Row Transport, Music Volume, Voiceover & Subtitle Controls */}
+            <div className="flex flex-nowrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  aria-label={isPlaying ? 'Pause intro' : 'Play intro'}
+                  className="min-h-[42px] px-2.5 sm:px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {isPlaying ? (
+                    <>
+                      <Pause className="h-4 w-4" aria-hidden="true" />
+                      <span className="hidden sm:inline">{isHi ? 'रोकें' : 'Pause'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span className="hidden sm:inline">
+                        {timeSec >= INTRO_TOTAL_DURATION_SEC - 0.1
+                          ? isHi
+                            ? 'फिर चलाएँ'
+                            : 'Replay'
+                          : isHi
+                            ? 'चलाएँ'
+                            : 'Play'}
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                {/* Music Mute + Volume Slider */}
+                <div className="flex items-center gap-1 px-1.5 sm:px-2 rounded-xl border border-white/12 bg-[#140E24] min-h-[42px]">
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    aria-label={musicMuted ? 'Unmute music' : 'Mute music'}
+                    className="h-8 w-8 rounded-lg flex items-center justify-center text-[#F6CA65] hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    {musicMuted || musicVolume === 0 ? (
+                      <VolumeX className="h-4 w-4 text-[#9E94BA]" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={musicMuted ? 0 : musicVolume}
+                    aria-label="Music volume"
+                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                    className="w-16 sm:w-24 h-1.5 accent-[#E8B143] cursor-pointer"
+                  />
                 </div>
-              ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {/* Voice-Over Toggle */}
+                <button
+                  type="button"
+                  onClick={handleToggleVoice}
+                  aria-label={voiceEnabled ? 'Turn voiceover off' : 'Turn voiceover on'}
+                  className={`min-h-[42px] px-2.5 sm:px-3 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    voiceEnabled
+                      ? 'border-[#E8B143]/45 bg-[#20182E] text-[#F6CA65]'
+                      : 'border-white/12 bg-[#140E24] text-[#9E94BA] hover:text-white'
+                  }`}
+                >
+                  {voiceEnabled ? (
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <MicOff className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {voiceEnabled
+                      ? isHi
+                        ? 'वॉइस चालू'
+                        : 'Voice On'
+                      : isHi
+                        ? 'वॉइस बंद'
+                        : 'Voice Off'}
+                  </span>
+                </button>
+
+                {/* Subtitle Toggle */}
+                <button
+                  type="button"
+                  onClick={handleCycleSubtitles}
+                  aria-label="Cycle subtitle mode"
+                  className={`min-h-[42px] px-2.5 sm:px-3 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    subtitleMode !== 'off'
+                      ? 'border-[#7C3AED]/45 bg-[#1B1330] text-white'
+                      : 'border-white/12 bg-[#140E24] text-[#9E94BA] hover:text-white'
+                  }`}
+                >
+                  <Subtitles className="h-4 w-4 text-[#C4B5FD]" aria-hidden="true" />
+                  <span className="whitespace-nowrap">
+                    {subtitleMode === 'both'
+                      ? 'EN+हिन्दी'
+                      : subtitleMode === 'active'
+                        ? isHi
+                          ? 'हिन्दी'
+                          : 'EN'
+                        : 'CC Off'}
+                  </span>
+                </button>
+
+                {/* Act Indicator (static, zero pulsating dots) */}
+                <span className="hidden md:inline-block px-2 text-[11px] font-mono text-[#9E94BA] uppercase">
+                  {activeAct}
+                </span>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
