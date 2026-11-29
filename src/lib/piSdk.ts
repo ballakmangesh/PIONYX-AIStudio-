@@ -1,4 +1,5 @@
 import type {
+  EmailDeliveryStatus,
   PaymentProvidersStatus,
   PiAuthenticatedUser,
   PiEnvironmentStatus,
@@ -176,24 +177,47 @@ export async function dispatchBillingNotification(params: {
   orderId?: string;
   amountPi?: number;
   consent?: boolean;
-}): Promise<{ sent: boolean; message: string }> {
+}): Promise<{ sent: boolean; deliveryStatus: EmailDeliveryStatus; message: string }> {
   try {
     const res = await fetch('/api/billing/notify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
-    const data = (await res.json()) as { sent?: boolean; error?: string; message?: string };
+    const data = (await res.json()) as {
+      sent?: boolean;
+      deliveryStatus?: EmailDeliveryStatus;
+      code?: string;
+      id?: string;
+      error?: string;
+      message?: string;
+    };
+    const confirmedSent =
+      res.ok &&
+      data.sent === true &&
+      (params.channel !== 'email' ||
+        (data.deliveryStatus === 'Sent' && typeof data.id === 'string' && data.id.trim().length > 0));
+    const resolvedStatus: EmailDeliveryStatus = confirmedSent
+      ? 'Sent'
+      : data.deliveryStatus === 'Setup Needed' || data.code === 'PROVIDER_NOT_CONFIGURED'
+        ? 'Setup Needed'
+        : 'Failed';
     return {
-      sent: Boolean(res.ok && data.sent),
+      sent: confirmedSent,
+      deliveryStatus: resolvedStatus,
       message:
         data.message ||
         data.error ||
-        (res.ok ? 'Notification dispatched.' : 'Notification provider is not configured on server.'),
+        (confirmedSent
+          ? 'Notification delivered.'
+          : resolvedStatus === 'Setup Needed'
+            ? 'Notification provider setup is needed on the server.'
+            : 'Notification delivery failed.'),
     };
   } catch {
     return {
       sent: false,
+      deliveryStatus: 'Failed',
       message: 'Could not reach PIONYX billing notification endpoint.',
     };
   }

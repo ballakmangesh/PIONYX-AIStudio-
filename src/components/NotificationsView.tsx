@@ -15,6 +15,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import type {
+  EmailDeliveryStatus,
   IntroLanguage,
   NotificationDeliveryLog,
   NotificationPreferences,
@@ -34,7 +35,7 @@ interface NotificationsViewProps {
   cloudSynced: boolean;
   onUpdatePreferences: (patch: Partial<NotificationPreferences>) => void;
   onRefreshStatus: () => Promise<void>;
-  onSendTestEmail: () => Promise<NotificationDeliveryLog>;
+  onSendTestEmail: (overrideEmail?: string) => Promise<NotificationDeliveryLog>;
   onSendTestTelegram: () => Promise<NotificationDeliveryLog>;
   onSendTestPush: () => Promise<NotificationDeliveryLog>;
 }
@@ -67,7 +68,10 @@ export function NotificationsView({
     botUsername: string;
   } | null>(null);
 
-  const [emailFeedback, setEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [emailFeedback, setEmailFeedback] = useState<{
+    status: EmailDeliveryStatus | 'Saved';
+    text: string;
+  } | null>(null);
   const [telegramFeedback, setTelegramFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [pushFeedback, setPushFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -78,10 +82,10 @@ export function NotificationsView({
     const cleaned = emailInput.trim();
     onUpdatePreferences({ emailAddress: cleaned });
     setEmailFeedback({
-      ok: true,
+      status: 'Saved',
       text: isHi
         ? 'ईमेल पता सुरक्षित किया गया। ईमेल पाने के लिए सहमति चालू रखें।'
-        : 'Email saved. Keep consent enabled to receive free transactional alerts.',
+        : 'Email address saved. Keep opt-in consent checked to receive PIONYX Alerts.',
     });
   };
 
@@ -92,9 +96,16 @@ export function NotificationsView({
     }
     setTestingEmail(true);
     setEmailFeedback(null);
-    const result = await onSendTestEmail();
+    const result = await onSendTestEmail(cleaned);
+    const resolvedStatus: EmailDeliveryStatus =
+      result.deliveryStatus ||
+      (result.status === 'sent'
+        ? 'Sent'
+        : result.status === 'pending_setup'
+          ? 'Setup Needed'
+          : 'Failed');
     setEmailFeedback({
-      ok: result.status === 'sent',
+      status: resolvedStatus,
       text: result.message,
     });
     setTestingEmail(false);
@@ -286,8 +297,25 @@ export function NotificationsView({
                     : 'text-[#F6CA65] border-[#E8B143]/30 bg-[#E8B143]/10'
                 }`}
               >
-                {status.resend.configured ? 'Live' : 'Setup Needed'}
+                {status.resend.configured ? 'Ready' : 'Setup Needed'}
               </span>
+            </div>
+
+            {/* Honest Sender & Domain Status */}
+            <div className="rounded-xl bg-[#0B0812] border border-white/[0.08] p-3 space-y-1 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#9E94BA]">{isHi ? 'प्रेषक (Sender)' : 'Sender'}</span>
+                <span className="font-mono text-[#E5E0F5] break-all">{status.resend.fromEmail}</span>
+              </div>
+              <p className="text-[#9E94BA] leading-relaxed">
+                {status.resend.usingTestSender !== false
+                  ? isHi
+                    ? 'यह Resend का केवल-टेस्टिंग प्रेषक (onboarding@resend.dev) है — यह सत्यापित PIONYX डोमेन नहीं है। बाद में सत्यापित डोमेन के लिए Render में RESEND_FROM_EMAIL सेट करें।'
+                    : 'Resend testing-only sender (onboarding@resend.dev) — not a verified PIONYX domain. Set RESEND_FROM_EMAIL in Render once your own PIONYX domain is verified in Resend.'
+                  : isHi
+                    ? 'कस्टम डोमेन प्रेषक RESEND_FROM_EMAIL द्वारा कॉन्फ़िगर किया गया है।'
+                    : 'Environment-configured sender via RESEND_FROM_EMAIL.'}
+              </p>
             </div>
 
             <form onSubmit={handleSaveEmail} className="space-y-2.5">
@@ -312,7 +340,7 @@ export function NotificationsView({
               </div>
             </form>
 
-            {/* Explicit Email Consent */}
+            {/* Mandatory Recipient Email Opt-In Consent */}
             <label className="flex items-start gap-2.5 rounded-xl bg-[#0B0812] border border-white/[0.08] p-3 cursor-pointer">
               <input
                 type="checkbox"
@@ -327,25 +355,33 @@ export function NotificationsView({
               />
               <span className="text-xs text-[#D8D2E9] leading-relaxed">
                 {isHi
-                  ? 'मैं Resend Free के ज़रिए PIONYX ट्रांज़ैक्शनल ईमेल पाने की सहमति देता/देती हूँ।'
-                  : 'I agree to receive transactional emails from PIONYX via Resend Free.'}
+                  ? 'मैं PIONYX Alerts (Resend Free) से ट्रांज़ैक्शनल ईमेल पाने की स्पष्ट सहमति देता/देती हूँ। बिना सहमति कोई ईमेल नहीं भेजा जाएगा।'
+                  : 'I opt in to receive transactional emails from PIONYX Alerts via Resend Free. Mandatory consent — no emails are sent without opt-in.'}
               </span>
             </label>
 
-            {/* Email Event Toggles */}
+            {/* All 6 Email Event Toggles */}
             <div className="space-y-2 pt-1">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8E84A9]">
-                {isHi ? 'ईमेल अलर्ट चुनें' : 'Transactional Triggers'}
+                {isHi ? 'ईमेल अलर्ट चुनें' : 'Email Notification Events'}
               </p>
               {(
                 [
                   { key: 'emailSignup', label: isHi ? 'साइनअप / स्वागत ईमेल' : 'Signup & Welcome' },
-                  { key: 'emailOrders', label: isHi ? 'ऑर्डर पुष्टि और अपडेट' : 'Order Confirmations' },
+                  { key: 'emailOrders', label: isHi ? 'ऑर्डर पुष्टि और अपडेट' : 'Order Confirmation' },
                   {
                     key: 'emailListingUpdates',
-                    label: isHi ? 'NEED / OFFER पोस्ट व मैच अपडेट' : 'NEED / OFFER Updates',
+                    label: isHi ? 'NEED / OFFER पोस्ट अपडेट' : 'NEED / OFFER Updates',
                   },
-                  { key: 'emailInvoices', label: isHi ? 'इनवॉइस / बिल नोटिफिकेशन' : 'Invoice Notifications' },
+                  {
+                    key: 'emailSmartMatches',
+                    label: isHi ? 'स्मार्ट मैचिंग अलर्ट' : 'Smart Matching',
+                  },
+                  {
+                    key: 'emailMessages',
+                    label: isHi ? 'नए डायरेक्ट संदेश' : 'New Messages',
+                  },
+                  { key: 'emailInvoices', label: isHi ? 'इनवॉइस / बिल नोटिफिकेशन' : 'Invoices & Receipts' },
                 ] as const
               ).map((item) => (
                 <label
@@ -388,17 +424,28 @@ export function NotificationsView({
               <div
                 role="status"
                 className={`rounded-xl border p-2.5 text-[11px] leading-relaxed flex items-start gap-2 ${
-                  emailFeedback.ok
+                  emailFeedback.status === 'Sent' || emailFeedback.status === 'Saved'
                     ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
-                    : 'border-amber-400/25 bg-[#0B0812] text-amber-200'
+                    : emailFeedback.status === 'Setup Needed'
+                      ? 'border-amber-400/30 bg-[#0B0812] text-amber-200'
+                      : 'border-rose-400/30 bg-rose-500/10 text-rose-200'
                 }`}
               >
-                {emailFeedback.ok ? (
+                {emailFeedback.status === 'Sent' || emailFeedback.status === 'Saved' ? (
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-400" />
                 ) : (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#E8B143]" />
+                  <AlertCircle
+                    className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                      emailFeedback.status === 'Setup Needed' ? 'text-[#E8B143]' : 'text-rose-400'
+                    }`}
+                  />
                 )}
-                <span>{emailFeedback.text}</span>
+                <div className="space-y-0.5">
+                  <p className="font-semibold uppercase tracking-wide text-[10px]">
+                    {emailFeedback.status === 'Saved' ? 'Saved' : `Status: ${emailFeedback.status}`}
+                  </p>
+                  <p>{emailFeedback.text}</p>
+                </div>
               </div>
             )}
           </div>
@@ -802,11 +849,12 @@ export function NotificationsView({
             <div className="rounded-xl bg-[#0B0812] border border-white/[0.07] p-3.5 space-y-1.5">
               <p className="font-semibold text-white">1. Resend Free Plan ($0/mo)</p>
               <p className="text-[#9E94BA]">
-                Create a free key at resend.com and add to Render Environment:
+                Create a free key at resend.com and add to Render Environment (server-side only):
               </p>
               <ul className="font-mono text-[11px] text-[#F6CA65] space-y-0.5 pt-1">
-                <li>RESEND_API_KEY</li>
-                <li>RESEND_FROM_EMAIL (optional)</li>
+                <li>RESEND_API_KEY (required)</li>
+                <li>RESEND_FROM_NAME (default: PIONYX Alerts)</li>
+                <li>RESEND_FROM_EMAIL (optional — verified PIONYX domain later)</li>
               </ul>
             </div>
 
@@ -860,15 +908,17 @@ export function NotificationsView({
                             : 'text-rose-300'
                       }`}
                     >
-                      {log.status === 'sent'
-                        ? 'Delivered'
-                        : log.status === 'local_shown'
-                          ? 'Shown Locally'
-                          : log.status === 'pending_setup'
-                            ? 'Setup Needed'
-                            : log.status === 'blocked_no_consent'
-                              ? 'Consent Required'
-                              : 'Error'}
+                      {log.deliveryStatus
+                        ? log.deliveryStatus
+                        : log.status === 'sent'
+                          ? 'Sent'
+                          : log.status === 'local_shown'
+                            ? 'Shown Locally'
+                            : log.status === 'pending_setup'
+                              ? 'Setup Needed'
+                              : log.status === 'blocked_no_consent'
+                                ? 'Consent Required'
+                                : 'Failed'}
                     </span>
                   </div>
                   <p className="text-[#C7BFE0] leading-relaxed break-words">{log.message}</p>

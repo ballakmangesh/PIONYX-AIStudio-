@@ -16,8 +16,11 @@ export type EmailEventType =
   | 'order_confirmation'
   | 'listing_update'
   | 'smart_match'
+  | 'new_message'
   | 'invoice_issued'
   | 'test_email';
+
+export type DeliveryStatus = 'Sent' | 'Failed' | 'Setup Needed';
 
 export type TelegramEventType =
   | 'order_update'
@@ -115,14 +118,61 @@ function cleanupExpiredLinks() {
   }
 }
 
-function getResendConfig() {
+const DEFAULT_SENDER_NAME = 'PIONYX Alerts';
+const RESEND_TEST_SENDER_ADDRESS = 'onboarding@resend.dev';
+
+function sanitizeErrorMessage(raw: string, fallback: string): string {
+  const cleaned = raw
+    .replace(/re_[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 260);
+  return cleaned || fallback;
+}
+
+export function resolveResendSenderConfig() {
   const apiKey = process.env.RESEND_API_KEY?.trim() || '';
-  const fromEmail =
-    process.env.RESEND_FROM_EMAIL?.trim() || 'PIONYX Alerts <onboarding@resend.dev>';
+  const displayName =
+    (process.env.RESEND_FROM_NAME?.trim() || DEFAULT_SENDER_NAME)
+      .replace(/[<>"]/g, '')
+      .trim() || DEFAULT_SENDER_NAME;
+
+  const rawFromEnv = process.env.RESEND_FROM_EMAIL?.trim() || '';
+  let address = RESEND_TEST_SENDER_ADDRESS;
+  let customEnvProvided = false;
+
+  if (rawFromEnv) {
+    customEnvProvided = true;
+    const angleMatch = rawFromEnv.match(/<([^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)>/);
+    if (angleMatch) {
+      address = angleMatch[1].trim();
+    } else if (EMAIL_REGEX.test(rawFromEnv)) {
+      address = rawFromEnv;
+    } else {
+      address = '';
+    }
+  }
+
+  const validAddress = Boolean(address && EMAIL_REGEX.test(address));
+  const usingTestSender = validAddress && address.toLowerCase() === RESEND_TEST_SENDER_ADDRESS;
+  const fromHeader = validAddress ? `${displayName} <${address}>` : '';
+
   return {
     configured: Boolean(apiKey),
     apiKey,
-    fromEmail,
+    displayName,
+    address,
+    fromHeader,
+    validAddress,
+    customEnvProvided,
+    usingTestSender,
+    domainVerified: validAddress && !usingTestSender,
+    senderNote: !validAddress
+      ? 'RESEND_FROM_EMAIL is invalid. Use a valid address like alerts@yourdomain.com or leave unset to use Resend test sender.'
+      : usingTestSender
+        ? 'Using Resend testing-only sender (onboarding@resend.dev) — NOT a verified PIONYX domain. Resend only permits sending to your own Resend account email until a custom PIONYX domain is verified and set in RESEND_FROM_EMAIL.'
+        : 'Using environment-configured sender address via RESEND_FROM_EMAIL.',
   };
 }
 
@@ -189,7 +239,7 @@ function parseServiceAccountCredentials(): ServiceAccountCreds | null {
 }
 
 export function getNotificationProvidersStatus() {
-  const resend = getResendConfig();
+  const resend = resolveResendSenderConfig();
   const telegram = getTelegramConfig();
   const fcmCreds = parseServiceAccountCredentials();
   const vapidConfigured = Boolean(process.env.VITE_FIREBASE_VAPID_KEY?.trim());
@@ -199,10 +249,18 @@ export function getNotificationProvidersStatus() {
     paidSmsDisabled: true,
     resend: {
       provider: 'Resend Free Plan',
-      configured: resend.configured,
-      fromEmail: resend.configured ? resend.fromEmail : 'PIONYX Alerts <onboarding@resend.dev>',
+      configured: resend.configured && resend.validAddress,
+      deliveryStatus: resend.configured && resend.validAddress ? ('Ready' as const) : ('Setup Needed' as const),
+      senderName: resend.displayName,
+      fromEmail: resend.fromHeader || 'PIONYX Alerts <onboarding@resend.dev>',
+      usingTestSender: resend.usingTestSender,
+      domainVerified: resend.domainVerified,
+      senderNote: resend.senderNote,
       freeTierQuota: '3,000 emails/month (100/day) · $0/mo',
-      requiredEnvVars: ['RESEND_API_KEY', 'RESEND_FROM_EMAIL (optional)'],
+      requiredEnvVars: [
+        'RESEND_API_KEY',
+        'RESEND_FROM_EMAIL (optional; set to verified PIONYX domain when ready)',
+      ],
     },
     telegram: {
       provider: 'Official Telegram Bot API',
@@ -290,6 +348,11 @@ function buildEmailContent(input: SendEmailInput): {
       heading = 'New Compatible NEED / OFFER Match';
       badge = 'SMART MATCH';
       break;
+    case 'new_message':
+      subject = `PIONYX New Direct Message · ${safeTitle}`;
+      heading = 'New Direct Message Received';
+      badge = 'NEW MESSAGE';
+      break;
     case 'invoice_issued':
       subject = safeDocNo
         ? `PIONYX Billing Document ${safeDocNo}`
@@ -298,9 +361,9 @@ function buildEmailContent(input: SendEmailInput): {
       badge = 'PI INVOICE';
       break;
     case 'test_email':
-      subject = 'PIONYX · Free Email Notifications Verified';
-      heading = 'Resend Free Email Connected';
-      badge = 'TEST VERIFIED';
+      subject = 'PIONYX Alerts · Test Email Confirmation';
+      heading = 'PIONYX Free Email Test';
+      badge = 'TEST EMAIL';
       break;
   }
 
@@ -374,44 +437,66 @@ function buildEmailContent(input: SendEmailInput): {
   return { subject, html, text };
 }
 
-export async function sendResendEmail(input: SendEmailInput): Promise<{
+export interface ResendEmailResult {
   httpStatus: number;
   sent: boolean;
+  deliveryStatus: DeliveryStatus;
   provider: string;
+  sender?: string;
+  usingTestSender?: boolean;
   id?: string;
   code?: string;
   message: string;
-}> {
+}
+
+export async function sendResendEmail(input: SendEmailInput): Promise<ResendEmailResult> {
   if (input.consent !== true) {
     return {
       httpStatus: 403,
       sent: false,
+      deliveryStatus: 'Failed',
       provider: 'resend',
       code: 'CONSENT_REQUIRED',
-      message: 'Explicit user email consent is required before sending transactional emails.',
+      message: 'Explicit recipient email opt-in consent is required before sending any email.',
     };
   }
 
-  const to = typeof input.to === 'string' ? input.to.trim() : '';
-  if (!EMAIL_REGEX.test(to) || to.length > 200) {
+  const rawTo = typeof input.to === 'string' ? input.to.trim() : '';
+  if (!rawTo || /[\r\n]/.test(rawTo) || !EMAIL_REGEX.test(rawTo) || rawTo.length > 200) {
     return {
       httpStatus: 400,
       sent: false,
+      deliveryStatus: 'Failed',
       provider: 'resend',
       code: 'INVALID_EMAIL',
       message: 'Please provide a valid recipient email address.',
     };
   }
 
-  const cfg = getResendConfig();
+  const cfg = resolveResendSenderConfig();
   if (!cfg.configured) {
     return {
       httpStatus: 503,
       sent: false,
+      deliveryStatus: 'Setup Needed',
       provider: 'resend',
+      sender: cfg.fromHeader || 'PIONYX Alerts <onboarding@resend.dev>',
+      usingTestSender: cfg.usingTestSender,
       code: 'PROVIDER_NOT_CONFIGURED',
       message:
-        'Resend Free Email is not configured yet on this server. Add RESEND_API_KEY (and optional RESEND_FROM_EMAIL) in Render Environment Variables to enable live email delivery.',
+        'Setup Needed: Add RESEND_API_KEY in Render Environment Variables to enable free email delivery (and optional RESEND_FROM_EMAIL when your PIONYX domain is verified).',
+    };
+  }
+
+  if (!cfg.validAddress || !cfg.fromHeader) {
+    return {
+      httpStatus: 503,
+      sent: false,
+      deliveryStatus: 'Setup Needed',
+      provider: 'resend',
+      code: 'INVALID_SENDER_CONFIG',
+      message:
+        'Setup Needed: RESEND_FROM_EMAIL on the server is not a valid email address. Fix RESEND_FROM_EMAIL in Render Environment Variables.',
     };
   }
 
@@ -425,8 +510,8 @@ export async function sendResendEmail(input: SendEmailInput): Promise<{
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: cfg.fromEmail,
-        to: [to],
+        from: cfg.fromHeader,
+        to: [rawTo],
         subject,
         html,
         text,
@@ -434,39 +519,104 @@ export async function sendResendEmail(input: SendEmailInput): Promise<{
     });
 
     const data = (await response.json().catch(() => ({}))) as {
-      id?: string;
-      message?: string;
-      name?: string;
+      id?: unknown;
+      message?: unknown;
+      name?: unknown;
     };
 
     if (!response.ok) {
+      const upstreamRaw = typeof data.message === 'string' ? data.message : '';
+      const isTestDomainRestriction =
+        cfg.usingTestSender &&
+        /testing emails|verify a domain|onboarding@resend\.dev|own email/i.test(upstreamRaw);
+
+      if (isTestDomainRestriction) {
+        return {
+          httpStatus: 422,
+          sent: false,
+          deliveryStatus: 'Failed',
+          provider: 'resend',
+          sender: cfg.fromHeader,
+          usingTestSender: true,
+          code: 'RESEND_TEST_SENDER_RESTRICTED',
+          message:
+            'Resend rejected delivery because onboarding@resend.dev is a testing-only sender (not a verified PIONYX domain) and only delivers to your own Resend account email. Verify a custom PIONYX domain in Resend and set RESEND_FROM_EMAIL on Render to email other recipients.',
+        };
+      }
+
+      const isAuthFailure = response.status === 401 || response.status === 403;
+      return {
+        httpStatus: isAuthFailure ? 502 : 502,
+        sent: false,
+        deliveryStatus: isAuthFailure ? 'Setup Needed' : 'Failed',
+        provider: 'resend',
+        sender: cfg.fromHeader,
+        usingTestSender: cfg.usingTestSender,
+        code: isAuthFailure ? 'RESEND_AUTH_ERROR' : 'RESEND_API_ERROR',
+        message: isAuthFailure
+          ? 'Resend rejected authentication or sender permissions. Check RESEND_API_KEY and RESEND_FROM_EMAIL in Render Environment Variables.'
+          : sanitizeErrorMessage(
+              upstreamRaw,
+              'Resend API did not accept this email request. Verify your sender configuration and try again.'
+            ),
+      };
+    }
+
+    // Never claim an email was sent unless Resend explicitly confirms with a non-empty message id
+    const confirmedId = typeof data.id === 'string' && data.id.trim().length > 0 ? data.id.trim() : '';
+    if (!confirmedId) {
       return {
         httpStatus: 502,
         sent: false,
+        deliveryStatus: 'Failed',
         provider: 'resend',
-        code: 'RESEND_API_ERROR',
-        message:
-          data.message ||
-          'Resend API rejected the email request. Verify RESEND_API_KEY and sender domain on Resend Free plan.',
+        sender: cfg.fromHeader,
+        usingTestSender: cfg.usingTestSender,
+        code: 'RESEND_UNCONFIRMED_RESPONSE',
+        message: 'Resend did not return a confirmed delivery ID. Email was not marked as Sent.',
       };
     }
 
     return {
       httpStatus: 200,
       sent: true,
+      deliveryStatus: 'Sent',
       provider: 'resend',
-      id: data.id,
-      message: `Email sent via Resend Free to ${to}.`,
+      sender: cfg.fromHeader,
+      usingTestSender: cfg.usingTestSender,
+      id: confirmedId,
+      message: cfg.usingTestSender
+        ? `Sent via Resend test sender (${cfg.fromHeader}) to ${rawTo}. Resend ID: ${confirmedId}`
+        : `Sent via ${cfg.fromHeader} to ${rawTo}. Resend ID: ${confirmedId}`,
     };
   } catch {
     return {
       httpStatus: 502,
       sent: false,
+      deliveryStatus: 'Failed',
       provider: 'resend',
+      sender: cfg.fromHeader,
+      usingTestSender: cfg.usingTestSender,
       code: 'RESEND_NETWORK_ERROR',
       message: 'Could not reach Resend API right now. Please try again shortly.',
     };
   }
+}
+
+export async function sendResendTestEmail(params: {
+  to: string;
+  consent: boolean;
+  recipientName?: string;
+}): Promise<ResendEmailResult> {
+  return sendResendEmail({
+    to: params.to,
+    consent: params.consent,
+    eventType: 'test_email',
+    recipientName: params.recipientName || 'Pioneer',
+    title: 'Free Email Channel Verification',
+    summary:
+      'This is a safe test email requested from your PIONYX Alerts settings. Transactional alerts for signup, order confirmation, NEED/OFFER updates, Smart Matching, new messages, and invoices will only be sent while your opt-in consent remains enabled.',
+  });
 }
 
 // ==================== 2. OFFICIAL TELEGRAM BOT API (FREE) ====================

@@ -73,7 +73,7 @@ interface PiAccountViewProps {
   notificationLogs: NotificationDeliveryLog[];
   onUpdateNotificationPrefs: (patch: Partial<NotificationPreferences>) => void;
   onRefreshNotificationStatus: () => Promise<void>;
-  onSendTestEmail: () => Promise<NotificationDeliveryLog>;
+  onSendTestEmail: (overrideEmail?: string) => Promise<NotificationDeliveryLog>;
   onSendTestTelegram: () => Promise<NotificationDeliveryLog>;
   onSendTestPush: () => Promise<NotificationDeliveryLog>;
 }
@@ -528,12 +528,12 @@ export function PiAccountView({
                     Automatic PDF Invoices &amp; Free-First Alerts (Email, Telegram, FCM Push)
                   </p>
                   <p className="text-xs text-[#9E94BA] leading-relaxed">
-                    Resend Free Email:{' '}
-                    {notificationStatus.resend.configured ? 'Live' : 'Pending Render Key'} ·
+                    Resend Free Email (PIONYX Alerts):{' '}
+                    {notificationStatus.resend.configured ? 'Ready' : 'Setup Needed'} ·
                     Telegram Bot:{' '}
-                    {notificationStatus.telegram.configured ? 'Live' : 'Pending Render Key'} ·
+                    {notificationStatus.telegram.configured ? 'Ready' : 'Setup Needed'} ·
                     Firebase Push:{' '}
-                    {notificationStatus.fcm.serverConfigured ? 'Live' : 'Pending Render Key'} (Paid SMS disabled).
+                    {notificationStatus.fcm.serverConfigured ? 'Ready' : 'Setup Needed'} (Paid SMS disabled).
                   </p>
                   <button
                     type="button"

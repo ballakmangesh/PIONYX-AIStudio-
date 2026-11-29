@@ -8,7 +8,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
-import type { BillingDocument, IntroLanguage } from '../types/pionyx';
+import type { BillingDocument, EmailDeliveryStatus, IntroLanguage } from '../types/pionyx';
 import { BILLING_DOC_LABELS, formatBillingDocumentAsText } from '../lib/billing';
 import { downloadBillingDocumentPdf } from '../lib/pdfInvoice';
 import { dispatchBillingNotification, formatPi } from '../lib/piSdk';
@@ -27,11 +27,12 @@ export function BillingDocumentModal({
 }: BillingDocumentModalProps) {
   const [channel, setChannel] = useState<'email' | 'telegram'>('email');
   const [recipient, setRecipient] = useState('');
+  const [emailConsent, setEmailConsent] = useState(false);
   const [telegramConsent, setTelegramConsent] = useState(false);
   const [sending, setSending] = useState(false);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const [notifyFeedback, setNotifyFeedback] = useState<{
-    ok: boolean;
+    status: EmailDeliveryStatus;
     message: string;
   } | null>(null);
 
@@ -71,9 +72,9 @@ export function BillingDocumentModal({
       title: doc.title,
       orderId: doc.orderId,
       amountPi: doc.grossTotal,
-      consent: channel === 'email' ? true : telegramConsent,
+      consent: channel === 'email' ? emailConsent : telegramConsent,
     });
-    setNotifyFeedback({ ok: result.sent, message: result.message });
+    setNotifyFeedback({ status: result.deliveryStatus, message: result.message });
     setSending(false);
   };
 
@@ -298,7 +299,19 @@ export function BillingDocumentModal({
                 </div>
               </div>
 
-              {channel === 'telegram' && (
+              {channel === 'email' ? (
+                <label className="flex items-start gap-2 text-[11px] text-[#C7BFE0] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={emailConsent}
+                    onChange={(e) => setEmailConsent(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-[#7C3AED]"
+                  />
+                  <span>
+                    I opt in to receive this invoice copy via PIONYX Alerts (Resend Free Email).
+                  </span>
+                </label>
+              ) : (
                 <label className="flex items-start gap-2 text-[11px] text-[#C7BFE0] cursor-pointer">
                   <input
                     type="checkbox"
@@ -339,23 +352,32 @@ export function BillingDocumentModal({
                 <div
                   role="status"
                   className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${
-                    notifyFeedback.ok
+                    notifyFeedback.status === 'Sent'
                       ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
-                      : 'border-amber-400/25 bg-[#0B0812] text-amber-200'
+                      : notifyFeedback.status === 'Setup Needed'
+                        ? 'border-amber-400/25 bg-[#0B0812] text-amber-200'
+                        : 'border-rose-400/30 bg-rose-500/10 text-rose-200'
                   }`}
                 >
-                  {notifyFeedback.ok ? (
+                  {notifyFeedback.status === 'Sent' ? (
                     <CheckCircle2
                       className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400"
                       aria-hidden="true"
                     />
                   ) : (
                     <AlertCircle
-                      className="h-4 w-4 shrink-0 mt-0.5 text-[#E8B143]"
+                      className={`h-4 w-4 shrink-0 mt-0.5 ${
+                        notifyFeedback.status === 'Setup Needed' ? 'text-[#E8B143]' : 'text-rose-400'
+                      }`}
                       aria-hidden="true"
                     />
                   )}
-                  <span>{notifyFeedback.message}</span>
+                  <div className="space-y-0.5">
+                    <p className="font-semibold uppercase tracking-wide text-[10px]">
+                      Status: {notifyFeedback.status}
+                    </p>
+                    <p>{notifyFeedback.message}</p>
+                  </div>
                 </div>
               )}
             </form>

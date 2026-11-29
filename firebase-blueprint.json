@@ -916,6 +916,8 @@
         "emailSignup": { "type": "boolean" },
         "emailOrders": { "type": "boolean" },
         "emailListingUpdates": { "type": "boolean" },
+        "emailSmartMatches": { "type": "boolean" },
+        "emailMessages": { "type": "boolean" },
         "emailInvoices": { "type": "boolean" },
         "telegramConsent": { "type": "boolean" },
         "telegramChatId": { "type": "string", "maxLength": 32 },

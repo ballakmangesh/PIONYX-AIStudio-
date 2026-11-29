@@ -12,6 +12,7 @@ import {
   handleTelegramWebhookUpdate,
   sendFcmPush,
   sendResendEmail,
+  sendResendTestEmail,
   sendTelegramMessage,
   verifyTelegramConnectLink,
   type EmailEventType,
@@ -33,6 +34,7 @@ const ALLOWED_EMAIL_EVENTS = new Set<EmailEventType>([
   'order_confirmation',
   'listing_update',
   'smart_match',
+  'new_message',
   'invoice_issued',
   'test_email',
 ]);
@@ -218,12 +220,13 @@ async function startServer() {
     res.json(getNotificationProvidersStatus());
   });
 
-  // 1. Resend Free Plan transactional email endpoint (strict consent check + rate limit)
+  // 1a. Resend Free Plan transactional email endpoint (strict consent check + rate limit)
   app.post('/api/notifications/email', async (req: Request, res: Response) => {
     const ipKey = `email:${req.ip || 'unknown'}`;
     if (!checkNotificationRateLimit(ipKey)) {
       res.status(429).json({
         sent: false,
+        deliveryStatus: 'Failed',
         code: 'RATE_LIMITED',
         message: 'Too many email requests in a short window. Please wait a few minutes to protect free quota.',
       });
@@ -233,7 +236,12 @@ async function startServer() {
     const body = req.body as Record<string, unknown>;
     const rawEvent = typeof body.eventType === 'string' ? body.eventType : 'test_email';
     if (!ALLOWED_EMAIL_EVENTS.has(rawEvent as EmailEventType)) {
-      res.status(400).json({ sent: false, code: 'INVALID_EVENT_TYPE', message: 'Unsupported email eventType.' });
+      res.status(400).json({
+        sent: false,
+        deliveryStatus: 'Failed',
+        code: 'INVALID_EVENT_TYPE',
+        message: 'Unsupported email eventType.',
+      });
       return;
     }
 
@@ -253,7 +261,42 @@ async function startServer() {
 
     res.status(result.httpStatus).json({
       sent: result.sent,
+      deliveryStatus: result.deliveryStatus,
       provider: result.provider,
+      sender: result.sender,
+      usingTestSender: result.usingTestSender,
+      id: result.id,
+      code: result.code,
+      message: result.message,
+    });
+  });
+
+  // 1b. Safe Resend Free Test Email endpoint with strict server-side validation & quota guard
+  app.post('/api/notifications/email/test', async (req: Request, res: Response) => {
+    const ipKey = `email_test:${req.ip || 'unknown'}`;
+    if (!checkNotificationRateLimit(ipKey, 10)) {
+      res.status(429).json({
+        sent: false,
+        deliveryStatus: 'Failed',
+        code: 'RATE_LIMITED',
+        message: 'Test email limit reached for this 10-minute window. Please wait a few minutes before retrying.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const result = await sendResendTestEmail({
+      to: typeof body.to === 'string' ? body.to : '',
+      consent: body.consent === true,
+      recipientName: typeof body.recipientName === 'string' ? body.recipientName : undefined,
+    });
+
+    res.status(result.httpStatus).json({
+      sent: result.sent,
+      deliveryStatus: result.deliveryStatus,
+      provider: result.provider,
+      sender: result.sender,
+      usingTestSender: result.usingTestSender,
       id: result.id,
       code: result.code,
       message: result.message,
@@ -421,13 +464,26 @@ async function startServer() {
 
     const trimmed = recipient.trim();
     if (channel === 'email') {
+      if (consent !== true) {
+        res.status(403).json({
+          sent: false,
+          deliveryStatus: 'Failed',
+          code: 'CONSENT_REQUIRED',
+          error: 'Explicit recipient email opt-in consent is required before sending invoice emails.',
+        });
+        return;
+      }
       if (!EMAIL_REGEX.test(trimmed)) {
-        res.status(400).json({ sent: false, error: 'Please provide a valid email address.' });
+        res.status(400).json({
+          sent: false,
+          deliveryStatus: 'Failed',
+          error: 'Please provide a valid email address.',
+        });
         return;
       }
       const result = await sendResendEmail({
         to: trimmed,
-        consent: consent !== false,
+        consent: true,
         eventType: 'invoice_issued',
         documentNumber,
         orderId: typeof orderId === 'string' ? orderId : undefined,
@@ -437,6 +493,8 @@ async function startServer() {
       });
       res.status(result.httpStatus).json({
         sent: result.sent,
+        deliveryStatus: result.deliveryStatus,
+        id: result.id,
         code: result.code,
         error: result.sent ? undefined : result.message,
         message: result.message,

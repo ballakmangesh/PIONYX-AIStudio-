@@ -1,5 +1,6 @@
 import { getMessaging, getToken, isSupported as isFcmSupported, onMessage } from 'firebase/messaging';
 import type {
+  EmailDeliveryStatus,
   NotificationDeliveryLog,
   NotificationPreferences,
   NotificationProvidersStatus,
@@ -15,9 +16,19 @@ export const DEFAULT_NOTIFICATION_PROVIDERS_STATUS: NotificationProvidersStatus 
   resend: {
     provider: 'Resend Free Plan',
     configured: false,
+    deliveryStatus: 'Setup Needed',
+    senderName: 'PIONYX Alerts',
     fromEmail: 'PIONYX Alerts <onboarding@resend.dev>',
+    usingTestSender: true,
+    domainVerified: false,
+    senderNote:
+      'Using Resend testing-only sender (onboarding@resend.dev). This is not a verified PIONYX domain; set RESEND_FROM_EMAIL on Render after verifying your own domain in Resend.',
     freeTierQuota: '3,000 emails/month (100/day) · $0/mo',
-    requiredEnvVars: ['RESEND_API_KEY', 'RESEND_FROM_EMAIL (optional)'],
+    requiredEnvVars: [
+      'RESEND_API_KEY',
+      'RESEND_FROM_EMAIL (optional — verified PIONYX domain)',
+      'RESEND_FROM_NAME (optional — defaults to PIONYX Alerts)',
+    ],
   },
   telegram: {
     provider: 'Official Telegram Bot API',
@@ -60,6 +71,8 @@ export function createDefaultNotificationPreferences(defaultEmail = ''): Notific
     emailSignup: true,
     emailOrders: true,
     emailListingUpdates: true,
+    emailSmartMatches: true,
+    emailMessages: true,
     emailInvoices: true,
 
     telegramConsent: false,
@@ -346,6 +359,75 @@ export function showLocalBrowserNotification(title: string, body: string): boole
   }
 }
 
+function mapEmailResponseToLog(
+  eventType: string,
+  resOk: boolean,
+  data: {
+    sent?: boolean;
+    deliveryStatus?: EmailDeliveryStatus;
+    id?: string;
+    code?: string;
+    message?: string;
+  },
+  nowIso: string
+): NotificationDeliveryLog {
+  const confirmedSent =
+    resOk &&
+    data.sent === true &&
+    data.deliveryStatus === 'Sent' &&
+    typeof data.id === 'string' &&
+    data.id.trim().length > 0;
+
+  if (confirmedSent) {
+    return {
+      id: `log_em_${Date.now()}`,
+      channel: 'email',
+      eventType,
+      status: 'sent',
+      deliveryStatus: 'Sent',
+      providerId: data.id,
+      message: data.message || 'Email delivered via Resend.',
+      createdAt: nowIso,
+    };
+  }
+
+  if (data.deliveryStatus === 'Setup Needed' || data.code === 'PROVIDER_NOT_CONFIGURED') {
+    return {
+      id: `log_em_${Date.now()}`,
+      channel: 'email',
+      eventType,
+      status: 'pending_setup',
+      deliveryStatus: 'Setup Needed',
+      message:
+        data.message ||
+        'Setup Needed: Add RESEND_API_KEY in Render environment variables to enable live email delivery.',
+      createdAt: nowIso,
+    };
+  }
+
+  if (data.code === 'CONSENT_REQUIRED') {
+    return {
+      id: `log_em_${Date.now()}`,
+      channel: 'email',
+      eventType,
+      status: 'blocked_no_consent',
+      deliveryStatus: 'Failed',
+      message: data.message || 'Recipient email opt-in consent is required.',
+      createdAt: nowIso,
+    };
+  }
+
+  return {
+    id: `log_em_${Date.now()}`,
+    channel: 'email',
+    eventType,
+    status: 'error',
+    deliveryStatus: 'Failed',
+    message: data.message || 'Email delivery failed.',
+    createdAt: nowIso,
+  };
+}
+
 export async function sendEmailNotificationRequest(payload: {
   to: string;
   consent: boolean;
@@ -354,6 +436,7 @@ export async function sendEmailNotificationRequest(payload: {
     | 'order_confirmation'
     | 'listing_update'
     | 'smart_match'
+    | 'new_message'
     | 'invoice_issued'
     | 'test_email';
   recipientName?: string;
@@ -372,7 +455,8 @@ export async function sendEmailNotificationRequest(payload: {
       channel: 'email',
       eventType: payload.eventType,
       status: 'blocked_no_consent',
-      message: 'Email skipped because user email consent is disabled.',
+      deliveryStatus: 'Failed',
+      message: 'Email skipped because user email opt-in consent is disabled.',
       createdAt: nowIso,
     };
   }
@@ -383,28 +467,85 @@ export async function sendEmailNotificationRequest(payload: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const data = (await res.json()) as { sent?: boolean; code?: string; message?: string };
-    return {
-      id: `log_em_${Date.now()}`,
-      channel: 'email',
-      eventType: payload.eventType,
-      status: data.sent
-        ? 'sent'
-        : data.code === 'PROVIDER_NOT_CONFIGURED'
-          ? 'pending_setup'
-          : data.code === 'CONSENT_REQUIRED'
-            ? 'blocked_no_consent'
-            : 'error',
-      message: data.message || 'Email request completed.',
-      createdAt: nowIso,
+    const data = (await res.json()) as {
+      sent?: boolean;
+      deliveryStatus?: EmailDeliveryStatus;
+      id?: string;
+      code?: string;
+      message?: string;
     };
+    return mapEmailResponseToLog(payload.eventType, res.ok, data, nowIso);
   } catch {
     return {
       id: `log_em_${Date.now()}`,
       channel: 'email',
       eventType: payload.eventType,
       status: 'error',
+      deliveryStatus: 'Failed',
       message: 'Could not reach /api/notifications/email.',
+      createdAt: nowIso,
+    };
+  }
+}
+
+export async function sendTestEmailNotificationRequest(payload: {
+  to: string;
+  consent: boolean;
+  recipientName?: string;
+}): Promise<NotificationDeliveryLog> {
+  const nowIso = new Date().toISOString();
+  const cleanedTo = payload.to.trim();
+
+  if (!payload.consent) {
+    return {
+      id: `log_em_${Date.now()}`,
+      channel: 'email',
+      eventType: 'test_email',
+      status: 'blocked_no_consent',
+      deliveryStatus: 'Failed',
+      message: 'Test email blocked: recipient email opt-in consent is required.',
+      createdAt: nowIso,
+    };
+  }
+
+  if (!cleanedTo) {
+    return {
+      id: `log_em_${Date.now()}`,
+      channel: 'email',
+      eventType: 'test_email',
+      status: 'error',
+      deliveryStatus: 'Failed',
+      message: 'Enter a valid email address before sending a test email.',
+      createdAt: nowIso,
+    };
+  }
+
+  try {
+    const res = await fetch('/api/notifications/email/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: cleanedTo,
+        consent: true,
+        recipientName: payload.recipientName,
+      }),
+    });
+    const data = (await res.json()) as {
+      sent?: boolean;
+      deliveryStatus?: EmailDeliveryStatus;
+      id?: string;
+      code?: string;
+      message?: string;
+    };
+    return mapEmailResponseToLog('test_email', res.ok, data, nowIso);
+  } catch {
+    return {
+      id: `log_em_${Date.now()}`,
+      channel: 'email',
+      eventType: 'test_email',
+      status: 'error',
+      deliveryStatus: 'Failed',
+      message: 'Could not reach /api/notifications/email/test.',
       createdAt: nowIso,
     };
   }

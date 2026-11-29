@@ -342,13 +342,20 @@ export interface PaymentProvidersStatus {
   };
 }
 
+export type EmailDeliveryStatus = 'Sent' | 'Failed' | 'Setup Needed';
+
 export interface NotificationProvidersStatus {
   freeFirstPolicy: boolean;
   paidSmsDisabled: boolean;
   resend: {
     provider: string;
     configured: boolean;
+    deliveryStatus?: 'Ready' | 'Setup Needed';
+    senderName?: string;
     fromEmail: string;
+    usingTestSender?: boolean;
+    domainVerified?: boolean;
+    senderNote?: string;
     freeTierQuota: string;
     requiredEnvVars: string[];
   };
@@ -379,6 +386,8 @@ export interface NotificationPreferences {
   emailSignup: boolean;
   emailOrders: boolean;
   emailListingUpdates: boolean;
+  emailSmartMatches: boolean;
+  emailMessages: boolean;
   emailInvoices: boolean;
 
   // 2. Official Telegram Bot API (Voluntary Opt-In Only)
@@ -405,6 +414,8 @@ export interface NotificationDeliveryLog {
   channel: 'email' | 'telegram' | 'push';
   eventType: string;
   status: 'sent' | 'local_shown' | 'pending_setup' | 'blocked_no_consent' | 'error';
+  deliveryStatus?: EmailDeliveryStatus;
+  providerId?: string;
   message: string;
   createdAt: string;
 }

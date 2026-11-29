@@ -84,6 +84,7 @@ import {
   sendEmailNotificationRequest,
   sendPushNotificationRequest,
   sendTelegramNotificationRequest,
+  sendTestEmailNotificationRequest,
   subscribeForegroundFcmMessages,
   writeLocalNotificationLogs,
   writeLocalNotificationPreferences,
@@ -323,19 +324,23 @@ export default function App() {
     [cloudUser]
   );
 
-  const handleSendTestEmail = useCallback(async (): Promise<NotificationDeliveryLog> => {
-    const log = await sendEmailNotificationRequest({
-      to: notificationPrefs.emailAddress || cloudUser?.email || '',
-      consent: notificationPrefs.emailConsent,
-      eventType: 'test_email',
-      recipientName: activeUsername,
-      title: 'Free Email Channel Verification',
-      summary:
-        'Your PIONYX transactional email alerts are connected via the Resend Free plan. You will receive signup, order, NEED/OFFER, and invoice notifications based on your consent toggles.',
-    });
-    appendNotificationLog(log);
-    return log;
-  }, [notificationPrefs, cloudUser, activeUsername, appendNotificationLog]);
+  const handleSendTestEmail = useCallback(
+    async (overrideEmail?: string): Promise<NotificationDeliveryLog> => {
+      const targetEmail =
+        (overrideEmail && overrideEmail.trim()) ||
+        notificationPrefs.emailAddress ||
+        cloudUser?.email ||
+        '';
+      const log = await sendTestEmailNotificationRequest({
+        to: targetEmail,
+        consent: notificationPrefs.emailConsent,
+        recipientName: activeUsername,
+      });
+      appendNotificationLog(log);
+      return log;
+    },
+    [notificationPrefs, cloudUser, activeUsername, appendNotificationLog]
+  );
 
   const handleSendTestTelegram = useCallback(async (): Promise<NotificationDeliveryLog> => {
     const log = await sendTelegramNotificationRequest({
@@ -727,21 +732,32 @@ export default function App() {
       }
 
       // Free-First consent-checked notifications for NEED/OFFER publish & Smart Matches
-      if (notificationPrefs.emailConsent && notificationPrefs.emailListingUpdates && notificationPrefs.emailAddress) {
-        void sendEmailNotificationRequest({
-          to: notificationPrefs.emailAddress,
-          consent: true,
-          eventType: newlyCreatedForPost.length > 0 ? 'smart_match' : 'listing_update',
-          recipientName: activeUsername,
-          listingType: newListing.type,
-          title: newListing.title,
-          location: newListing.location,
-          amountPi: newListing.pricePi,
-          summary:
-            newlyCreatedForPost.length > 0
-              ? `Your ${newListing.type} "${newListing.title}" is live and instantly matched with ${newlyCreatedForPost.length} compatible listing(s).`
-              : `Your ${newListing.type} "${newListing.title}" (${newListing.quantity} ${newListing.unit} at ${newListing.pricePi} π) is now live on PIONYX.`,
-        }).then(appendNotificationLog);
+      if (notificationPrefs.emailConsent && notificationPrefs.emailAddress) {
+        if (newlyCreatedForPost.length > 0 && notificationPrefs.emailSmartMatches) {
+          void sendEmailNotificationRequest({
+            to: notificationPrefs.emailAddress,
+            consent: true,
+            eventType: 'smart_match',
+            recipientName: activeUsername,
+            listingType: newListing.type,
+            title: newListing.title,
+            location: newListing.location,
+            amountPi: newListing.pricePi,
+            summary: `Your ${newListing.type} "${newListing.title}" is live and instantly matched with ${newlyCreatedForPost.length} compatible listing(s).`,
+          }).then(appendNotificationLog);
+        } else if (notificationPrefs.emailListingUpdates) {
+          void sendEmailNotificationRequest({
+            to: notificationPrefs.emailAddress,
+            consent: true,
+            eventType: 'listing_update',
+            recipientName: activeUsername,
+            listingType: newListing.type,
+            title: newListing.title,
+            location: newListing.location,
+            amountPi: newListing.pricePi,
+            summary: `Your ${newListing.type} "${newListing.title}" (${newListing.quantity} ${newListing.unit} at ${newListing.pricePi} π) is now live on PIONYX.`,
+          }).then(appendNotificationLog);
+        }
       }
 
       if (
@@ -817,6 +833,7 @@ export default function App() {
 
   const handleSendChatMessage = useCallback(
     async (match: MatchRecord, need: Listing, offer: Listing, body: string) => {
+      const cleanBody = body.trim();
       if (cloudUser?.emailVerified) {
         const saved = await sendChatMessageToFirestore({
           match,
@@ -824,33 +841,49 @@ export default function App() {
           offer,
           senderUid: cloudUser.uid,
           senderUsername: activeUsername,
-          body,
+          body: cleanBody,
         });
         setChatByMatch((prev) => {
           const current = prev[match.id] || [];
           if (current.some((m) => m.id === saved.id)) return prev;
           return { ...prev, [match.id]: [...current, saved] };
         });
-        return;
+      } else {
+        // Guest preview local chat (clearly labeled isDemo: true)
+        const localMsg: ChatMessage = {
+          id: `msg_local_${Date.now()}`,
+          matchId: match.id,
+          senderUid: 'preview_guest',
+          senderUsername: activeUsername,
+          buyerUid: need.ownerUid || 'preview_buyer',
+          sellerUid: offer.ownerUid || 'preview_seller',
+          body: cleanBody,
+          messageType: 'text',
+          createdAt: new Date().toISOString(),
+          isDemo: true,
+        };
+        setChatByMatch((prev) => ({
+          ...prev,
+          [match.id]: [...(prev[match.id] || []), localMsg],
+        }));
       }
 
-      // Guest preview local chat (clearly labeled isDemo: true)
-      const localMsg: ChatMessage = {
-        id: `msg_local_${Date.now()}`,
-        matchId: match.id,
-        senderUid: 'preview_guest',
-        senderUsername: activeUsername,
-        buyerUid: need.ownerUid || 'preview_buyer',
-        sellerUid: offer.ownerUid || 'preview_seller',
-        body: body.trim(),
-        messageType: 'text',
-        createdAt: new Date().toISOString(),
-        isDemo: true,
-      };
-      setChatByMatch((prev) => ({
-        ...prev,
-        [match.id]: [...(prev[match.id] || []), localMsg],
-      }));
+      // Consent-checked Resend Free Email alert for new direct chat message
+      if (
+        notificationPrefs.emailConsent &&
+        notificationPrefs.emailMessages &&
+        notificationPrefs.emailAddress
+      ) {
+        void sendEmailNotificationRequest({
+          to: notificationPrefs.emailAddress,
+          consent: true,
+          eventType: 'new_message',
+          recipientName: activeUsername,
+          title: `New Message on "${need.title}"`,
+          summary: `@${activeUsername}: ${cleanBody.slice(0, 200)}`,
+          amountPi: match.grossPi,
+        }).then(appendNotificationLog);
+      }
 
       // Consent-checked Firebase Push alert for new direct chat message
       if (
@@ -864,7 +897,7 @@ export default function App() {
           permission: notificationPrefs.pushPermission,
           eventType: 'new_message',
           title: `New PIONYX Chat · @${activeUsername}`,
-          body: body.trim().slice(0, 140),
+          body: cleanBody.slice(0, 140),
         }).then(appendNotificationLog);
       }
     },
